@@ -101,7 +101,7 @@ def test_concurrent_requests_to_different_devices_each_get_their_own_reply():
     with a, b:
         client = BACnetClient(timeout=2.0)
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.bind(("", 0))
+        s.bind(("127.0.0.1", 0))
         client._sock = s
         results: dict[str, list] = {'127.0.0.1': [], '127.0.0.2': []}
 

@@ -96,7 +96,7 @@ def test_port_held_by_another_app_is_not_shared(monkeypatch):
     alongside it and split its traffic. It must take another port."""
     other = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    other.bind(("", 0))
+    other.bind(("127.0.0.1", 0))
     taken = other.getsockname()[1]
     monkeypatch.setattr(bacnet, 'BACNET_PORT', taken)
     client = bacnet.BACnetClient(timeout=0.2)

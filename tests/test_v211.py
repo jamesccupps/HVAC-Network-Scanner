@@ -338,7 +338,7 @@ def mock_client_v211(monkeypatch):
     def _open(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.settimeout(self.timeout)
-        s.bind(("", 0))
+        s.bind(("127.0.0.1", 0))
         self._sock, self._bound_port = s, s.getsockname()[1]
         return self._bound_port
     monkeypatch.setattr(bacnet.BACnetClient, "open", _open)
