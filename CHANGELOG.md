@@ -5,6 +5,22 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Advisory list
+
+These reach installed copies with the next signed advisory list, without an
+app update.
+
+- **Desigo CC Advanced Reporting** (ICSA-26-342-05: the OpenJDK flaw
+  CVE-2026-114938 in the extension's Java, no fix yet). BACnet shows a
+  Desigo CC server's release but not whether the extension is installed, so a
+  V8 or V9 server is listed to check, not as affected.
+- **A fix with no version number is named.** When a vendor's fix is an
+  action, not a version (ICSA-26-316-02 for Desigo CC V8 and V9: install the
+  latest .NET security updates through Windows Update), the note says what
+  it is, and an advisory with no fix available says so. Links in a fix
+  become "the link in the advisory", and products with the same note share
+  one line, so a long Desigo CC note no longer loses its end.
+
 ## [2.16.0] — 2026-11-21
 
 Fixes from a hands-on review of 2.15.0 (2026-11-21), checked against one

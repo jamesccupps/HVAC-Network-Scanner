@@ -289,6 +289,75 @@ def test_desigo_cc_is_split_by_release():
     assert "MP3.0" in old[0]["note"]
 
 
+def test_desigo_cc_advanced_reporting_is_a_check_on_its_release():
+    # ICSA-26-342-05: an optional extension of the server, which BACnet can't
+    # see, so the Desigo CC release it names is a check, never "no fix".
+    entries, uncovered = watch.map_advisory(_doc("icsa-26-342-05.json"))
+    assert uncovered == []                     # no review issue: the family covers it
+    assert sorted(e["firmware"] for e in entries) == [r"^\s*v?0*8\.", r"^\s*v?0*9\."]
+    assert {(e["model"], e["no_fix"], e["fixed"]) for e in entries} == {(r"^desigo cc$", False, None)}
+    t = advisories.parse_table(_list(entries=entries))
+    v9 = advisories.for_device(_dev("Desigo CC", application_software_version="9.00"), t)
+    assert [m['status'] for m in v9] == ["check"]
+    assert v9[0]['advisory'].note.startswith(
+        "Desigo CC Advanced Reporting V9: all versions, no fix available; applies only where "
+        "the Advanced Reporting extension is installed")
+    for other in ("7.00", "10.00"):
+        assert advisories.for_device(_dev("Desigo CC", application_software_version=other), t) == []
+
+
+def test_a_fix_that_names_no_version_is_in_the_note():
+    entries, _ = watch.map_advisory(_doc("icsa-26-316-02.json"))
+    cc = [e for e in entries if e["model"] == r"^desigo cc$"]
+    assert len(cc) == 2 and all(
+        "the fix: Install the latest .NET security updates via Windows Update" in e["note"]
+        and not e["no_fix"] for e in cc)
+    # A link in a fix is named, not copied; products with the same note share it.
+    entries, _ = watch.map_advisory(_doc("icsa-23-320-03.json"))
+    v5 = next(e for e in entries if e["firmware"] == r"^\s*v?0*5\.")
+    assert v5["note"].startswith(
+        "Desigo CC family V5.0, Desigo CC family V5.1: all versions; the fix: Install the patch "
+        "(available at the link in the advisory), which can be applied to all released versions; ")
+    assert not any("http" in e["note"] for e in entries)
+
+
+def _one_product_doc(remediations, version="vers:all/*") -> dict:
+    return {"document": {"title": "Trane Tracer SC+", "tracking": {
+                "id": "ICSA-26-999-01", "version": "1", "initial_release_date": "2026-12-01"}},
+            "product_tree": {"branches": [{"category": "vendor", "name": "Trane", "branches": [
+                {"category": "product_name", "name": "Tracer SC+", "branches": [
+                    {"category": "product_version_range", "name": version,
+                     "product": {"product_id": "P1", "name": "Trane Tracer SC+"}}]}]}]},
+            "vulnerabilities": [{"cve": "CVE-2026-0001", "product_status": {"known_affected": ["P1"]},
+                                 "remediations": [{**r, "product_ids": ["P1"]}
+                                                  for r in remediations]}]}
+
+
+def test_fix_text_in_an_all_versions_entry():
+    fix = {"category": "vendor_fix", "details": "Contact Trane for the update: https://example.com/x"}
+    (e,), _ = watch.map_advisory(_one_product_doc([fix]))
+    assert (e["fixed"], e["no_fix"]) == (None, False)
+    assert e["note"] == ("all versions, check by hand; the fix: Contact Trane for the update: "
+                         "the link in the advisory")
+    # No fix for some of it, a fix that is only a link, or none at all: still "no fix".
+    for rems in ([fix, {"category": "none_available", "details": "No fix yet"}],
+                 [{"category": "vendor_fix", "details": "https://example.com/x"}], []):
+        (e,), _ = watch.map_advisory(_one_product_doc(rems))
+        assert e["no_fix"] and e["note"] == "all versions; no fixed version, mitigations in the advisory"
+    # A fix that names a version keeps the version rules.
+    (e,), _ = watch.map_advisory(_one_product_doc(
+        [{"category": "vendor_fix", "details": "Update to V6.30.2313 or later"}]))
+    assert "the fix named is 6.30.2313" in e["note"]
+
+
+def test_a_long_note_is_cut_before_the_check_note():
+    fam = next(f for f in watch.FAMILIES if f.key == "desigo-cc")
+    entries = [_entry(note=f"Desigo CC V{n}.0: all versions; the fix: " + str(n) * 120)
+               for n in range(4, 8)]
+    note = watch._merge(entries, fam)["note"]
+    assert len(note) <= 400 and note.endswith("...; " + fam.check_note)
+
+
 def test_rebuild_keeps_hand_made_entries_and_replaces_its_own():
     manual = _entry(id="ICSA-20-001-01", auto=False, published="2020-01-01")
     stale = _entry(fixed="6.0")

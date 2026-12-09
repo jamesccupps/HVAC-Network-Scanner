@@ -124,6 +124,15 @@ FAMILIES: tuple[Family, ...] = (
            by_release=True,
            check_note="Desigo CC reports its release (9.00 is V9.0) but not its quality "
                       "update: check the installed one"),
+    # An optional extension of the Desigo CC server, with its own Java and
+    # Tomcat (ICSA-26-342-05). BACnet shows the server's release, not whether
+    # the extension is installed: always a check, for that release.
+    Family("desigo-cc-advanced-reporting", r"^siemens",
+           r"^desigo cc advanced reporting(?: extension)?(?: v\d+(?:\.\d+)?)?$",
+           "siemens", r"^desigo cc$", "application_software_version", check_only=True,
+           by_release=True,
+           check_note="applies only where the Advanced Reporting extension is installed, "
+                      "which BACnet doesn't show: check the server"),
 )
 
 # Advisory titles worth fetching: the families' vendors, and the vendors of
@@ -290,6 +299,31 @@ def _remediations(doc: dict, pid: str) -> tuple[list[str], bool]:
     return found, no_fix
 
 
+def _fix_text(doc: dict, pid: str) -> str:
+    """This product's vendor fix in CISA's words when it names no version,
+    like "Install the latest .NET security updates via Windows Update"
+    (ICSA-26-316-02, Desigo CC); '' when a fix names a version (the version
+    rules apply) or there is none. A link becomes "the link in the advisory";
+    a fix that is only a link is left out."""
+    texts = []
+    for v in doc.get("vulnerabilities") or []:
+        if not _rank_affected(v, pid):
+            continue
+        for r in v.get("remediations") or []:
+            if r.get("category") != "vendor_fix" or pid not in (r.get("product_ids") or []):
+                continue
+            t = re.sub(r"\s+", " ", str(r.get("details", ""))).strip()
+            words = _URL.sub("", t)
+            if _IN_TEXT.search(words):
+                return ""
+            if words.strip(" .;:,()"):
+                texts.append(_URL.sub("the link in the advisory", t).strip(" .;:,"))
+    return "; ".join(dict.fromkeys(texts))[:160]
+
+
+_URL = re.compile(r"\bhttps?://[^\s()]+")
+
+
 def family_for(p: Product) -> Optional[Family]:
     vendor, name = _norm(p.vendor), _norm(p.name)
     for f in FAMILIES:
@@ -317,6 +351,12 @@ def _product_entry(doc: dict, p: Product, fam: Family) -> Optional[dict[str, Any
     fixed, no_fix, note = None, False, ""
     if fam.check_only:
         note = f"{_norm_title(p.name)}: {_range_text(rng)}"
+        named, none = _remediations(doc, p.pid)
+        fix = _fix_text(doc, p.pid)
+        if fix:
+            note += f"; the fix: {fix}"
+        elif none and not named:
+            note += ", no fix available"
     elif rng["kind"] == "below" and rng["version"]:
         fixed = rng["version"]
         named, _ = _remediations(doc, p.pid)
@@ -331,8 +371,11 @@ def _product_entry(doc: dict, p: Product, fam: Family) -> Optional[dict[str, Any
         note = f"affected before {rng['bound']}: compare the reported version by hand"
     elif rng["kind"] == "all":
         named, none = _remediations(doc, p.pid)
+        fix = _fix_text(doc, p.pid)
         if named:
             note = f"every version listed; the fix named is {max(named, key=_vt)}: check by hand"
+        elif fix and not none:
+            note = f"all versions, check by hand; the fix: {fix}"
         else:
             no_fix = True
             note = "all versions; no fixed version, mitigations in the advisory"
@@ -367,9 +410,18 @@ def _merge(entries: list[dict], fam: Family) -> dict:
         first["fixed"] = max(fixes, key=_vt) if fixes else None
         first["no_fix"] = all(e["no_fix"] for e in entries)
     notes = list(dict.fromkeys(e["note"] for e in entries if e["note"]))
-    if fam.check_note:
-        notes.append(fam.check_note)
-    first["note"] = "; ".join(notes)[:400]
+    if fam.check_only:                         # "name: what" -- products that share it, once
+        same: dict[str, list[str]] = {}
+        for n in notes:
+            name, _, what = n.partition(": ")
+            same.setdefault(what, []).append(name)
+        notes = [f"{', '.join(names)}: {what}" for what, names in same.items()]
+    body = "; ".join(notes)
+    tail = fam.check_note
+    room = 400 - (len(tail) + 2 if tail else 0)
+    if len(body) > room:                       # cut the products' notes, never the check note
+        body = body[:room - 3].rstrip(" ;,") + "..."
+    first["note"] = "; ".join(x for x in (body, tail) if x)
     return first
 
 
