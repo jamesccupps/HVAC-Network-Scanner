@@ -1,7 +1,7 @@
 {
  "app": "hvac-network-scanner",
  "kind": "advisories",
- "serial": 4,
+ "serial": 5,
  "as_of": "2026-12-09",
  "advisories": [
   {
@@ -239,7 +239,7 @@
    ],
    "cvss": 9.8,
    "firmware": "^\\s*v?0*3\\.",
-   "note": "Desigo CC: V3.x; Desigo CC Compact: V3.x; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC, Desigo CC Compact: V3.x; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "1",
    "auto": true
@@ -257,7 +257,7 @@
    ],
    "cvss": 9.8,
    "firmware": "^\\s*v?0*4\\.",
-   "note": "Desigo CC: V4.x; Desigo CC Compact: V4.x; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC, Desigo CC Compact: V4.x; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "1",
    "auto": true
@@ -329,7 +329,7 @@
    ],
    "cvss": 10.0,
    "firmware": "^\\s*v?0*4\\.",
-   "note": "Desigo CC Compact V4.0: all versions; Desigo CC Compact V4.1: all versions; Desigo CC Compact V4.2: all versions; Desigo CC V4.0: all versions; Desigo CC V4.1: all versions; Desigo CC V4.2: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC Compact V4.0, Desigo CC V4.0: all versions; the fix: Apply Patch 1520637; Desigo CC Compact V4.1, Desigo CC V4.1: all versions; the fix: Apply Patch 1417968; Desigo CC Compact V4.2, Desigo CC V4.2: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -347,7 +347,7 @@
    ],
    "cvss": 10.0,
    "firmware": "^\\s*v?0*5\\.",
-   "note": "Desigo CC Compact V5.0: before V5.0_QU1; Desigo CC V5.0: before V5.0_QU1; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC Compact V5.0, Desigo CC V5.0: before V5.0_QU1; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -636,7 +636,7 @@
    ],
    "cvss": 9.8,
    "firmware": "",
-   "note": "Desigo CC: all versions; Desigo CC Compact: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC, Desigo CC Compact: all versions, no fix available; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "1",
    "auto": true
@@ -731,7 +731,7 @@
    ],
    "cvss": 9.1,
    "firmware": "^\\s*v?0*5\\.",
-   "note": "Desigo CC family V5.0: all versions; Desigo CC family V5.1: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V5.0, Desigo CC family V5.1: all versions; the fix: Install the patch (available at the link in the advisory), which can be applied to all released versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -751,7 +751,7 @@
    ],
    "cvss": 9.1,
    "firmware": "^\\s*v?0*6\\.",
-   "note": "Desigo CC family V6: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V6: all versions; the fix: Install the patch (available at the link in the advisory), which can be applied to all released versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -769,7 +769,7 @@
    ],
    "cvss": 9.0,
    "firmware": "^\\s*v?0*7\\.",
-   "note": "Desigo CC family V7: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V7: all versions; the fix: Install the patch (available at the link in the advisory), which can be applied to all released versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -825,7 +825,7 @@
    ],
    "cvss": 7.5,
    "firmware": "",
-   "note": "Desigo CC: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC: all versions; the fix: On the Desigo CC server, disable the support for Installed Clients; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "1",
    "auto": true
@@ -861,7 +861,7 @@
    ],
    "cvss": 8.2,
    "firmware": "^\\s*v?0*5\\.",
-   "note": "Desigo CC family V5.0: all versions; Desigo CC family V5.1: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V5.0, Desigo CC family V5.1: all versions; the fix: Apply patch as documented in section 'Additional Information'; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "1",
    "auto": true
@@ -879,7 +879,7 @@
    ],
    "cvss": 8.2,
    "firmware": "^\\s*v?0*6\\.",
-   "note": "Desigo CC family V6: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V6: all versions; the fix: Apply patch as documented in section 'Additional Information'; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "1",
    "auto": true
@@ -897,7 +897,7 @@
    ],
    "cvss": 8.2,
    "firmware": "^\\s*v?0*7\\.",
-   "note": "Desigo CC family V7: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V7: all versions; the fix: Apply patch as documented in section 'Additional Information'; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "1",
    "auto": true
@@ -915,7 +915,7 @@
    ],
    "cvss": 8.2,
    "firmware": "^\\s*v?0*8\\.",
-   "note": "Desigo CC family V8: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V8: all versions; the fix: Apply patch as documented in section 'Additional Information'; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "1",
    "auto": true
@@ -969,7 +969,7 @@
    ],
    "cvss": 8.8,
    "firmware": "^\\s*v?0*6\\.",
-   "note": "Desigo CC family V6: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V6: all versions; the fix: Apply patch as documented in section 'Additional Information'; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -987,7 +987,7 @@
    ],
    "cvss": 8.8,
    "firmware": "^\\s*v?0*7\\.",
-   "note": "Desigo CC family V7: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V7: all versions; the fix: Apply patch as documented in section 'Additional Information'; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -1067,7 +1067,7 @@
    ],
    "cvss": 9.8,
    "firmware": "^\\s*v?0*7\\.",
-   "note": "Desigo CC family V7: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V7: all versions, no fix available; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -1211,7 +1211,7 @@
    ],
    "cvss": 8.2,
    "firmware": "^\\s*v?0*6\\.",
-   "note": "Desigo CC family V6: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V6: all versions, no fix available; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -1229,7 +1229,7 @@
    ],
    "cvss": 8.2,
    "firmware": "^\\s*v?0*7\\.",
-   "note": "Desigo CC family V7: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V7: all versions, no fix available; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "2",
    "auto": true
@@ -1328,7 +1328,7 @@
    ],
    "cvss": 9.8,
    "firmware": "^\\s*v?0*8\\.",
-   "note": "Desigo CC family V8: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V8: all versions; the fix: Install the latest .NET security updates via Windows Update; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "6",
    "auto": true
@@ -1346,9 +1346,45 @@
    ],
    "cvss": 9.8,
    "firmware": "^\\s*v?0*9\\.",
-   "note": "Desigo CC family V9: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
+   "note": "Desigo CC family V9: all versions; the fix: Install the latest .NET security updates via Windows Update; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
    "revision": "6",
+   "auto": true
+  },
+  {
+   "id": "ICSA-26-342-05",
+   "published": "2026-11-19",
+   "title": "Siemens Desigo CC, Siveillance Control",
+   "vendor": "siemens",
+   "model": "^desigo cc$",
+   "field": "application_software_version",
+   "fixed": null,
+   "cves": [
+    "CVE-2026-114938"
+   ],
+   "cvss": 6.6,
+   "firmware": "^\\s*v?0*8\\.",
+   "note": "Desigo CC Advanced Reporting V8: all versions, no fix available; applies only where the Advanced Reporting extension is installed, which BACnet doesn't show: check the server",
+   "no_fix": false,
+   "revision": "3",
+   "auto": true
+  },
+  {
+   "id": "ICSA-26-342-05",
+   "published": "2026-11-19",
+   "title": "Siemens Desigo CC, Siveillance Control",
+   "vendor": "siemens",
+   "model": "^desigo cc$",
+   "field": "application_software_version",
+   "fixed": null,
+   "cves": [
+    "CVE-2026-114938"
+   ],
+   "cvss": 6.6,
+   "firmware": "^\\s*v?0*9\\.",
+   "note": "Desigo CC Advanced Reporting V9: all versions, no fix available; applies only where the Advanced Reporting extension is installed, which BACnet doesn't show: check the server",
+   "no_fix": false,
+   "revision": "3",
    "auto": true
   }
  ]
