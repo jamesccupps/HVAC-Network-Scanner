@@ -1,8 +1,8 @@
 {
  "app": "hvac-network-scanner",
  "kind": "advisories",
- "serial": 3,
- "as_of": "2026-11-12",
+ "serial": 4,
+ "as_of": "2026-12-09",
  "advisories": [
   {
    "id": "ICSA-16-259-03",
@@ -1330,7 +1330,7 @@
    "firmware": "^\\s*v?0*8\\.",
    "note": "Desigo CC family V8: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
-   "revision": "4",
+   "revision": "6",
    "auto": true
   },
   {
@@ -1348,7 +1348,7 @@
    "firmware": "^\\s*v?0*9\\.",
    "note": "Desigo CC family V9: all versions; Desigo CC reports its release (9.00 is V9.0) but not its quality update: check the installed one",
    "no_fix": false,
-   "revision": "4",
+   "revision": "6",
    "auto": true
   }
  ]
