@@ -47,7 +47,7 @@ hvac-scanner = "hvac_scanner.cli:main"
 
 # A GUI script, so on Windows the launcher opens no console window beside it.
 [project.gui-scripts]
-hvac-scanner-gui = "hvac_scanner.gui:main"
+hvac-scanner-gui = "hvac_scanner.launch:main"
 
 [tool.setuptools.packages.find]
 include = ["hvac_scanner*"]

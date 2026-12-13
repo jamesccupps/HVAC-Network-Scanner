@@ -21,6 +21,16 @@ app update.
   become "the link in the advisory", and products with the same note share
   one line, so a long Desigo CC note no longer loses its end.
 
+### Fixed
+
+- **`hvac-scanner-gui` on a Python without Tk.** Most Linux distributions
+  package tkinter separately, so after `pip install hvac-network-scanner`
+  the window's command died with a ModuleNotFoundError traceback. It now
+  says which package to install (`python3-tk` on Debian and Ubuntu,
+  `python3-tkinter` on Fedora, `tk` on Arch, `python3-tk` on openSUSE) and
+  that the command line, `hvac-scanner`, needs no Tk. `python -m
+  hvac_scanner` does the same.
+
 ## [2.16.0] — 2026-11-21
 
 Fixes from a hands-on review of 2.15.0 (2026-11-21), checked against one
