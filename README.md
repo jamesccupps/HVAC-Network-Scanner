@@ -113,7 +113,10 @@ python -m hvac_scanner           # launches the GUI
 python -m hvac_scanner.cli --help
 ```
 
-Requires Python 3.10 or newer. No extra packages.
+Requires Python 3.10 or newer. No extra packages. The window needs Tk
+(Python's tkinter), which most Linux distributions package separately
+(`sudo apt install python3-tk` on Debian and Ubuntu); without it
+`hvac-scanner-gui` says which package to install. The command line needs no Tk.
 
 ### Try it without a building
 
