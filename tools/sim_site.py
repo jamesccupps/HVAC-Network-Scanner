@@ -901,7 +901,8 @@ class SNMPAgent(_Listener):
 
     SYS_DESCR_OID = bytes([0x2B, 6, 1, 2, 1, 1, 1, 0])
 
-    def __init__(self, ip: str, sys_descr: str, name: str = "", location: str = ""):
+    def __init__(self, ip: str, sys_descr: str, name: str = "", location: str = "",
+                 port: int = 161):
         self.sys_descr = sys_descr
         # 1.3.6.1.4.1.32473: the enterprise number set aside for documentation.
         self.values = {1: _ber(0x04, sys_descr.encode()),
@@ -910,8 +911,11 @@ class SNMPAgent(_Listener):
                        4: _ber(0x04, b"facilities@example.com"),
                        5: _ber(0x04, name.encode()),
                        6: _ber(0x04, location.encode())}
+        # `port` 0 takes any free port (161 needs root on Linux); `self.port`
+        # says which.
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.bind((ip, 161))
+        sock.bind((ip, port))
+        self.port = sock.getsockname()[1]
         self._serve_with(sock, self._serve)
 
     def _serve(self) -> None:

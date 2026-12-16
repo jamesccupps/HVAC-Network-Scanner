@@ -84,9 +84,13 @@ def test_ports_are_named_for_what_they_are():
     assert (BACNET_OBJ_TYPES[63], BACNET_OBJ_TYPES[64]) == ('Color', 'Color Temperature')
 
 
-def _tcp_server(ip, reply):
+S7_HOST = "127.0.7.40"
+
+
+def _tcp_server(reply):
+    """One connection on S7_HOST (a free port): read, answer `reply`, close."""
     srv = socket.socket()
-    srv.bind((ip, 0))
+    srv.bind(("127.0.7.40", 0))
     srv.listen()
 
     def serve():
@@ -104,16 +108,15 @@ def _tcp_server(ip, reply):
 
 def test_s7_is_named_only_when_the_port_confirms_a_connection():
     cc = bytes.fromhex("0300001611d00001000100c0010ac1020100c2020102")
-    srv = _tcp_server(f"{NET}.40", cc)
+    srv = _tcp_server(cc)
     try:
-        info = HVACServiceScanner(timeout=1.0)._probe_s7(f"{NET}.40", srv.getsockname()[1])
+        info = HVACServiceScanner(timeout=1.0)._probe_s7(S7_HOST, srv.getsockname()[1])
     finally:
         srv.close()
     assert info['product'] == 'Likely Siemens S7 PLC'
-    srv = _tcp_server(f"{NET}.41", b'')
+    srv = _tcp_server(b'')
     try:
-        assert HVACServiceScanner(timeout=1.0)._probe_s7(f"{NET}.41",
-                                                         srv.getsockname()[1]) == {}
+        assert HVACServiceScanner(timeout=1.0)._probe_s7(S7_HOST, srv.getsockname()[1]) == {}
     finally:
         srv.close()
 
@@ -378,9 +381,13 @@ def test_modbus_regular_objects_are_read_when_offered():
 def test_snmp_reads_the_system_group():
     import sim_site
     from hvac_scanner.snmp import SNMPScanner
-    agent = sim_site.SNMPAgent(f"{NET}.91", "JACE-8000", name="JACE-B", location="Bldg B")
+    # A free port, not 161 (root only on Linux).
+    agent = sim_site.SNMPAgent(f"{NET}.91", "JACE-8000", name="JACE-B", location="Bldg B",
+                               port=0)
+    scanner = SNMPScanner(timeout=1.0)
+    scanner.PORT = agent.port
     try:
-        (dev,) = SNMPScanner(timeout=1.0).scan_network(f"{NET}.91")
+        (dev,) = scanner.scan_network(f"{NET}.91")
     finally:
         agent.close()
     assert (dev['sys_descr'], dev['sys_name'], dev['sys_location']) == (

@@ -64,16 +64,23 @@ def parse_registry(page: str) -> dict[int, str]:
     return out
 
 
-# Legal forms dropped from the end of a new name, as the table shows them.
+# One legal form at the end of a new name (its spaces already single), as
+# the table shows names without them. Removed one at a time: a repeated
+# group in the pattern itself backtracks badly on a long run of spaces.
 _SUFFIX = re.compile(
-    r"(?:,?\s+(?:Inc\.?|Incorporated|Corp\.?|Corporation|Co\.,?\s*Ltd\.?|Co\.?|Ltd\.?|"
-    r"Limited|LLC|L\.L\.C\.|GmbH|AG|S\.A\.|SAS|B\.V\.|BV|N\.V\.|Pty\.?\s*Ltd\.?|"
-    r"Pte\.?\s*Ltd\.?|plc|PLC))+\s*$")
+    r",? (?:Inc\.?|Incorporated|Corp\.?|Corporation|Co\., ?Ltd\.?|Co\. Ltd\.?|Co\.?|"
+    r"Ltd\.?|Limited|LLC|L\.L\.C\.|GmbH|AG|S\.A\.|SAS|B\.V\.|BV|N\.V\.|"
+    r"Pty\.? ?Ltd\.?|Pte\.? ?Ltd\.?|plc|PLC)$")
 
 
 def short_name(name: str) -> str:
     name = ' '.join(name.replace('\u2019', "'").split())
-    return _SUFFIX.sub('', name).rstrip(' ,') or name
+    while True:
+        cut = _SUFFIX.sub('', name)
+        if cut == name or not cut:
+            break
+        name = cut
+    return name.rstrip(' ,') or name
 
 
 def render(vendors: dict[int, str]) -> str:
