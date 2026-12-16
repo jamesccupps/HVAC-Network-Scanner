@@ -1,8 +1,8 @@
 {
  "app": "hvac-network-scanner",
  "kind": "advisories",
- "serial": 5,
- "as_of": "2026-12-09",
+ "serial": 6,
+ "as_of": "2026-12-16",
  "advisories": [
   {
    "id": "ICSA-16-259-03",
@@ -1123,7 +1123,7 @@
    "firmware": "",
    "note": "fixed in 01.21.233.16-7862",
    "no_fix": false,
-   "revision": "2",
+   "revision": "4",
    "auto": true
   },
   {
@@ -1141,7 +1141,7 @@
    "firmware": "",
    "note": "fixed in 02.21.194.36-2715",
    "no_fix": false,
-   "revision": "2",
+   "revision": "4",
    "auto": true
   },
   {
@@ -1159,7 +1159,7 @@
    "firmware": "",
    "note": "fixed in 02.21.194.36-2715",
    "no_fix": false,
-   "revision": "2",
+   "revision": "4",
    "auto": true
   },
   {
@@ -1177,7 +1177,7 @@
    "firmware": "",
    "note": "fixed in 02.21.194.36-2715",
    "no_fix": false,
-   "revision": "2",
+   "revision": "4",
    "auto": true
   },
   {
@@ -1195,7 +1195,7 @@
    "firmware": "",
    "note": "fixed in 02.21.194.36-2715",
    "no_fix": false,
-   "revision": "2",
+   "revision": "4",
    "auto": true
   },
   {
