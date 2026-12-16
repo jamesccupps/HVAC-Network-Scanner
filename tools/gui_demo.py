@@ -120,8 +120,9 @@ def main(argv: list[str]) -> int:
         app._apply_filter()
     sort = _opt(argv, "sort")                  # a column's heading; -Heading descending
     if sort:
-        tree = (app.device_tree, app.points_tree, app.meta_tree, app.reg_tree,
-                app.svc_tree)[tabs.get(tab, 0)]
+        tree = {"devices": app.device_tree, "findings": app.findings_tree,
+                "points": app.points_tree, "meta": app.meta_tree,
+                "modbus": app.reg_tree, "services": app.svc_tree}.get(tab, app.device_tree)
         col = next(c for c in tree["columns"]
                    if tree.heading(c, "text").rstrip(" ▲▼").lower() == sort.lstrip("-").lower())
         for _ in range(2 if sort.startswith("-") else 1):

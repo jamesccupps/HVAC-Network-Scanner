@@ -5,6 +5,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.17.0] — 2026-12-16
+
 From a full review of 2.16.0 (2026-12-16): what the scanner reports is
 checked against what devices say, scans are faster, and more of what each
 device knows about itself is read. And the executable can install itself.
@@ -101,6 +103,13 @@ device knows about itself is read. And the executable can install itself.
   without two stray characters, calendar dates for odd and even months and
   the last day of the month as such, and a value holding a construct with
   its own closing tag 3 to its end.
+- **`hvac-scanner-gui` on a Python without Tk.** Most Linux distributions
+  package tkinter separately, so after `pip install hvac-network-scanner`
+  the window's command died with a ModuleNotFoundError traceback. It now
+  says which package to install (`python3-tk` on Debian and Ubuntu,
+  `python3-tkinter` on Fedora, `tk` on Arch, `python3-tk` on openSUSE) and
+  that the command line, `hvac-scanner`, needs no Tk. `python -m
+  hvac_scanner` does the same.
 
 ### Advisory list
 
@@ -117,16 +126,6 @@ app update.
   it is, and an advisory with no fix available says so. Links in a fix
   become "the link in the advisory", and products with the same note share
   one line, so a long Desigo CC note no longer loses its end.
-
-### Fixed
-
-- **`hvac-scanner-gui` on a Python without Tk.** Most Linux distributions
-  package tkinter separately, so after `pip install hvac-network-scanner`
-  the window's command died with a ModuleNotFoundError traceback. It now
-  says which package to install (`python3-tk` on Debian and Ubuntu,
-  `python3-tkinter` on Fedora, `tk` on Arch, `python3-tk` on openSUSE) and
-  that the command line, `hvac-scanner`, needs no Tk. `python -m
-  hvac_scanner` does the same.
 
 ## [2.16.0] — 2026-11-21
 

@@ -401,7 +401,7 @@ Exit codes:
 
 ## What's new
 
-### v2.17.0 (not yet released)
+### v2.17.0 (2026-12-16)
 
 - **Install for your account**: `--install` (or About) puts the executable
   in the Start menu and Installed apps, no administrator rights needed; it
