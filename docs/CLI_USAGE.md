@@ -77,9 +77,10 @@ The window starts with **Services off** (TVs, printers and PCs answer its HTTP a
 
 | Flag | Description |
 |------|-------------|
-| `--json PATH` | Write structured results to a JSON file. Its `coverage` block records the options, whether the scan was stopped, and which passes ran (`scanned`, `off`, `failed`, `skipped: why`, `stopped partway`, `stopped before it ran`); also `bacnet_port` (the UDP port BACnet ran on: not 47808 when another program held it), `local_address` (the address the scan went out from) `outside_targets` (devices that answered from outside the targets and were not scanned, counted by /24), `remote_mstp` (set when BACnet devices were reached from another subnet and MS/TP devices behind routers there may be missing: `bbmd` to register with, `subnets`, and `networks` that stayed silent) and `seconds` (how long each pass took). Each BACnet device carries `scan_seconds`, `requests` (`sent`, `unanswered`) and, if the per-device time limit stopped it, `cut_short`. |
+| `--json PATH` | Write structured results to a JSON file. Its `coverage` block records the options, whether the scan was stopped, and which passes ran (`scanned`, `off`, `failed`, `skipped: why`, `stopped partway`, `stopped before it ran`); also `bacnet_port` (the UDP port BACnet ran on: not 47808 when another program held it), `local_address` (the address the scan went out from) `outside_targets` (devices that answered from outside the targets and were not scanned, counted by /24), `remote_mstp` (set when BACnet devices were reached from another subnet and MS/TP devices behind routers there may be missing: `bbmd` to register with, `subnets`, and `networks` that stayed silent) and `seconds` (how long each pass took; `side_by_side` is the wall time of the KNXnet/IP, LonWorks/IP, gateway and SNMP passes, which run together). Each BACnet device carries `scan_seconds`, `requests` (`sent`, `unanswered`) and, if the per-device time limit or Stop cut it short, `cut_short`; its `properties` add, where the device answers them, `system_status`, `database_revision`, `serial_number`, `last_restart_reason`, `local_time`, `clock_offset_s` (seconds ahead of this computer's clock, negative when behind), `utc_offset_min` and `dst`. A faulted point carries `reliability` and says it in its status: `fault (no sensor)`. SNMP devices carry `sys_name`, `sys_location`, `sys_contact`, `sys_object_id` and `uptime`; web services `redirect` and `auth_realm`; EtherNet/IP services `cip`; Modbus devices `product_name`, `model_name`, `vendor_url` and `user_application_name` where offered. |
 | `--csv PATH` | Write results as CSV (UTF-8 BOM, Excel-friendly). A device-supplied value that a spreadsheet would read as a formula (starting `=`, `+`, `-`, `@`) is written as text. |
 | `--points-csv PATH` | Write the point list: one row per BACnet point and Modbus register, with value, units and status. |
+| `--findings PATH` | Write the report's findings for a ticketing system or a spreadsheet: CSV with one row per item (`Severity`, `Finding`, `Item`, `Details`), or JSON when PATH ends in `.json` (each finding with its explanation, columns and rows). |
 | `--html PATH` | Write a self-contained HTML survey report: findings ranked by severity, device inventory, open services. `python -m hvac_scanner.report scan.json -o out.html` builds the same report from a saved JSON export. |
 | `--update-advisories` | Download the latest signed advisory list before scanning (the GUI does this daily); on its own, just that. A failure only warns. |
 | `--export-classification PATH` | Write a plain-text report of how each BACnet device was classified: which profile matched, the cap applied, and the observed object count. Devices are numbered: no addresses, instance numbers, names or point values. Intended for attaching to a public issue when submitting a device profile for hardware the project has not seen. |
@@ -93,6 +94,7 @@ The window starts with **Services off** (TVs, printers and PCs answer its HTTP a
 |------|-------------|
 | `--baseline PATH` | Compare this scan against a previous JSON export. Read before scanning: a missing file exits 1 (unless `--save-baseline` will create it), and so does a damaged one. |
 | `--save-baseline PATH` | Write this scan for the next comparison. Written even when changes were found, so a schedule rolls forward, but not after a partial scan (stopped, or a pass skipped or failed): the last complete one stays. Written to a temporary file first and moved into place. |
+| `--compare OLD NEW` | Compare two saved scans (JSON exports) and scan nothing. Takes `--diff-output` and `--fail-on-change`; exits 1 if either file cannot be read. |
 | `--diff-output PATH` | Write the comparison to a file; `.json` for JSON, anything else for text. Defaults to stdout. |
 | `--fail-on-change` | Exit 4 when the scan differs from the baseline. |
 
@@ -102,7 +104,11 @@ one device disappearing and an unrelated one appearing. An instance number that
 more than one device answers to is matched on instance and address (with the
 MS/TP network and MAC) instead, and listed under DUPLICATE DEVICE INSTANCES.
 Present values are not compared — they differ on every scan and would bury the
-signal.
+signal. Object counts are compared only between scans at the same depth and
+object cap, and not for a device the time limit cut short. A changed database
+revision means the device's program or database was changed. Devices of a
+protocol that one of the two scans did not cover are listed as not compared,
+neither new nor gone.
 
 ### Cross-subnet discovery
 

@@ -268,6 +268,11 @@ class ModbusScanner:
         first['answers_any_unit'] = True
         return [first]
 
+    # The regular objects (vendor URL, product name, model name, application
+    # name), asked for from object 3 on, of a device that says it has them.
+    _REGULAR_ID_PDU = bytes([0x2B, 0x0E, 0x02, 0x03])
+    _REGULAR_KEYS = ('vendor_url', 'product_name', 'model_name', 'user_application_name')
+
     def _device_id_via(self, session: _ModbusSession, uid: int) -> Optional[dict[str, Any]]:
         resp = session.request(uid, self._DEVICE_ID_PDU)
         if not resp or len(resp) < 9:
@@ -278,7 +283,17 @@ class ModbusScanner:
         # labels how the device was really detected.
         if resp[7] != 0x2B:
             return None
-        return self._parse_device_id_response(resp)
+        info = self._parse_device_id_response(resp)
+        # Conformity level 2 or 3 (0x82/0x83 with stream access): the device
+        # also has the regular objects, which name the product and model
+        # where the basic ones often give only a part number. One more
+        # request, only to a device that says it has them.
+        if len(resp) > 10 and (resp[10] & 0x7F) >= 2:
+            more = session.request(uid, self._REGULAR_ID_PDU)
+            if more and len(more) > 13 and more[7] == 0x2B:
+                extra = self._parse_device_id_response(more)
+                info.update({k: extra[k] for k in self._REGULAR_KEYS if extra.get(k)})
+        return info
 
     def _server_id_via(self, session: _ModbusSession, uid: int) -> Optional[dict[str, Any]]:
         """Report Server ID (FC 0x11), as nmap's modbus-discover asks.
@@ -451,6 +466,7 @@ class ModbusScanner:
             obj_names = {
                 0: 'vendor', 1: 'product', 2: 'version',
                 3: 'vendor_url', 4: 'product_name', 5: 'model_name',
+                6: 'user_application_name',
             }
             for _ in range(num_objects):
                 if idx + 2 > len(resp):
@@ -461,7 +477,7 @@ class ModbusScanner:
                 if idx + obj_len > len(resp):
                     break
                 # The device's own text, without control characters (ESC is ASCII).
-                val = clean_text(resp[idx:idx + obj_len].decode('ascii', errors='replace'))
+                val = clean_text(resp[idx:idx + obj_len].decode('ascii', errors='replace')).strip()
                 key = obj_names.get(obj_id)
                 if key:
                     info[key] = val

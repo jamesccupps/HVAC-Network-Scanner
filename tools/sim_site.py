@@ -255,6 +255,7 @@ class SimPoint:
     value: float
     flags: int = 0                     # statusFlags bits: 0x80 alarm .. 0x10 OOS
     states: Optional[list[str]] = None # stateText, multi-state objects only
+    reliability: int = 0               # why it is in fault (BACnetReliability)
 
 
 # stateText for the multi-state points in the templates above.
@@ -289,6 +290,12 @@ class SimDevice:
     # Answers a Who-Is straight to the requester rather than by broadcast,
     # which the standard allows. Matters only behind a remote router.
     iam_unicast: bool = False
+    # Device status: its clock runs this far from the real time, its
+    # database revision, serial number and why it last restarted.
+    clock_skew_s: float = 0.0
+    database_revision: int = 1
+    serial: str = ""
+    restart_reason: int = 2            # warmstart
 
     def add_equipment(self, prefix: str, template, start: dict[int, int]) -> None:
         """Append one piece of equipment's points, numbering per object type."""
@@ -327,11 +334,13 @@ class SimDevice:
             props[413] = app_bool(accepts_fd)
         self.add_object(56, instance, name, props)
 
-    def flag(self, name: str, flags: int) -> None:
-        """Set statusFlags on the point called `name`."""
+    def flag(self, name: str, flags: int, reliability: int = 0) -> None:
+        """Set statusFlags (and, for a fault, its reliability) on the point
+        called `name`."""
         for p in self.points:
             if p.name == name:
                 p.flags |= flags
+                p.reliability = reliability or p.reliability
                 return
         raise KeyError(name)
 
@@ -383,6 +392,8 @@ class SimDevice:
             return _tag(8, bytes([4, p.flags]))
         if prop == 81:                           # outOfService
             return bytes([0x11 if p.flags & STATUS_OUT_OF_SERVICE else 0x10])
+        if prop == 103:                          # reliability
+            return app_enum(p.reliability)
         if prop == 110 and p.states:             # stateText
             if index is None:
                 return b''.join(app_string(s) for s in p.states)
@@ -419,12 +430,26 @@ class SimDevice:
             107: lambda: app_enum(self.segmentation),
             98: lambda: app_unsigned(1),
             139: lambda: app_unsigned(14),
+            155: lambda: app_unsigned(self.database_revision),
+            196: lambda: app_enum(self.restart_reason),
+            24: lambda: app_bool(False),
+            56: lambda: self._clock()[0],
+            57: lambda: self._clock()[1],
+            119: lambda: _tag(3, int(time.timezone // 60).to_bytes(2, 'big', signed=True)),
         }
+        if prop == 372:
+            return app_string(self.serial) if self.serial else (2, 32)
         if prop in simple:
             if prop in (28, 58) and not (self.description if prop == 28 else self.location):
                 return (2, 32)
             return simple[prop]()
         return (2, 32)
+
+    def _clock(self) -> tuple[bytes, bytes]:
+        """Local date and time as this device's clock has them."""
+        t = time.localtime(time.time() + self.clock_skew_s)
+        return (_tag(10, bytes([t.tm_year - 1900, t.tm_mon, t.tm_mday, t.tm_wday + 1])),
+                _tag(11, bytes([t.tm_hour, t.tm_min, t.tm_sec, 0])))
 
     def iam_apdu(self) -> bytes:
         return (bytes([0x10, 0x00]) + app_oid(8, self.instance)
@@ -741,8 +766,11 @@ class BroadcastRelay(_Listener):
 class ModbusUnit:
     def __init__(self, vendor: str = "", product: str = "", version: str = "",
                  holding: Optional[list[int]] = None, device_id: bool = True,
-                 server_id: Optional[bytes] = None):
+                 server_id: Optional[bytes] = None, product_name: str = "",
+                 model_name: str = ""):
         self.vendor, self.product, self.version = vendor, product, version
+        # Regular identification objects 4 and 5; set: conformity level 2.
+        self.regular = {4: product_name, 5: model_name}
         self.device_id = device_id
         self.server_id = server_id            # FC 0x11 reply, None: not supported
         self.holding = holding or [random.randint(0, 3000) for _ in range(60)]
@@ -800,9 +828,17 @@ class ModbusServer:
         if fc == 0x2B:
             if not unit.device_id:
                 return bytes([0xAB, 0x01])        # illegal function
-            objs = [unit.vendor, unit.product, unit.version]
-            body = bytes([0x2B, 0x0E, 0x01, 0x01, 0x00, 0x00, len(objs)])
-            for i, s in enumerate(objs):
+            regular = {k: v for k, v in unit.regular.items() if v}
+            level = 0x82 if regular else 0x01
+            if len(pdu) >= 3 and pdu[2] == 0x02:            # the regular objects
+                if not regular:
+                    return bytes([0xAB, 0x03])            # illegal data value
+                objs = list(regular.items())
+            else:
+                objs = list(enumerate([unit.vendor, unit.product, unit.version]))
+            body = bytes([0x2B, 0x0E, pdu[2] if len(pdu) >= 3 else 1, level, 0x00, 0x00,
+                          len(objs)])
+            for i, s in objs:
                 b = s.encode()
                 body += bytes([i, len(b)]) + b
             return body
@@ -859,14 +895,27 @@ def _ber(tag: int, body: bytes) -> bytes:
 
 
 class SNMPAgent(_Listener):
-    """Answers a v1/v2c GET for sysDescr.0 with community 'public'."""
+    """Answers a v1/v2c GET for the system group objects with community
+    'public': sysDescr, sysObjectID, sysUpTime, sysContact, sysName,
+    sysLocation, each one asked for, in the order asked."""
 
     SYS_DESCR_OID = bytes([0x2B, 6, 1, 2, 1, 1, 1, 0])
 
-    def __init__(self, ip: str, sys_descr: str):
+    def __init__(self, ip: str, sys_descr: str, name: str = "", location: str = "",
+                 port: int = 161):
         self.sys_descr = sys_descr
+        # 1.3.6.1.4.1.32473: the enterprise number set aside for documentation.
+        self.values = {1: _ber(0x04, sys_descr.encode()),
+                       2: _ber(0x06, bytes([0x2B, 6, 1, 4, 1, 0x81, 0xFD, 0x59, 1])),
+                       3: _ber(0x43, (12 * 8_640_000 + 3 * 360_000).to_bytes(4, 'big')),
+                       4: _ber(0x04, b"facilities@example.com"),
+                       5: _ber(0x04, name.encode()),
+                       6: _ber(0x04, location.encode())}
+        # `port` 0 takes any free port (161 needs root on Linux); `self.port`
+        # says which.
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.bind((ip, 161))
+        sock.bind((ip, port))
+        self.port = sock.getsockname()[1]
         self._serve_with(sock, self._serve)
 
     def _serve(self) -> None:
@@ -897,16 +946,21 @@ class SNMPAgent(_Listener):
         pdu_hdr = 2 if data[idx + 1] < 0x80 else 2 + (data[idx + 1] & 0x7F)
         rid_start = idx + pdu_hdr
         rid = data[rid_start:rid_start + 2 + data[rid_start + 1]]
-        varbind = _ber(0x30, _ber(0x06, self.SYS_DESCR_OID)
-                       + _ber(0x04, self.sys_descr.encode()))
+        asked = sorted((data.find(bytes([0x2B, 6, 1, 2, 1, 1, n, 0])), n)
+                       for n in self.values if bytes([0x2B, 6, 1, 2, 1, 1, n, 0]) in data)
+        varbinds = b''.join(_ber(0x30, _ber(0x06, bytes([0x2B, 6, 1, 2, 1, 1, n, 0]))
+                                 + self.values[n]) for _pos, n in asked)
         pdu = _ber(0xA2, rid + _ber(0x02, b'\x00') + _ber(0x02, b'\x00')
-                   + _ber(0x30, varbind))
+                   + _ber(0x30, varbinds))
         return _ber(0x30, _ber(0x02, bytes([version])) + _ber(0x04, community) + pdu)
 
 
 class WebUI:
+    """A login page. With `login_path` the page lives there and "/" redirects
+    to it, as many controllers' web servers do."""
+
     def __init__(self, ip: str, port: int, title: str, server: str,
-                 tls_cert: Optional[tuple[str, str]] = None):
+                 tls_cert: Optional[tuple[str, str]] = None, login_path: str = ""):
         body = (f"<html><head><title>{title}</title></head>"
                 f"<body><form>Username <input name=u> Password <input type=password name=p>"
                 f"</form></body></html>").encode()
@@ -916,6 +970,12 @@ class WebUI:
             sys_version = ""
 
             def do_GET(self):
+                if login_path and self.path != login_path:
+                    self.send_response(302)
+                    self.send_header('Location', login_path)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html')
                 self.send_header('Content-Length', str(len(body)))
@@ -1386,10 +1446,13 @@ def build_bacnet_devices(network: str = DEFAULT_NETWORK,
 
     sc.flag("AHU-2:FRZ-STAT", STATUS_IN_ALARM)
     sc.flag("AHU-3:SF-C", STATUS_OVERRIDDEN)
-    sc.flag("VAV-07:ZN-T", STATUS_FAULT)
+    sc.flag("VAV-07:ZN-T", STATUS_FAULT, reliability=1)          # no sensor
     sc.flag("VAV-12:DMPR-POS", STATUS_OVERRIDDEN)
     sc.flag("AHU-4:RA-H", STATUS_OUT_OF_SERVICE)
-    pxc.flag("HHW:CH1-KW", STATUS_FAULT | STATUS_OUT_OF_SERVICE)
+    pxc.flag("HHW:CH1-KW", STATUS_FAULT | STATUS_OUT_OF_SERVICE, reliability=12)
+    # A controller whose clock has drifted: its schedules run 17 minutes late.
+    distech.clock_skew_s = -17 * 60
+    sc.serial = "SN-0001-2154"
 
     return [
         (f"{network}.2", sc, {}),
@@ -1544,6 +1607,7 @@ class Site:
             return self
 
         meter = ModbusUnit("Schneider Electric", "PM5560", "v2.6.1",
+                           product_name="PowerLogic PM5560", model_name="PM5560",
                            holding=[2301, 2299, 2304, 412, 398, 405, 600, 0, 98] + [0] * 51)
         self._try(f"{net}.20  Modbus  power meter (answers any unit id)",
                   lambda: ModbusServer(f"{net}.20", {1: meter}, any_unit=True))
@@ -1559,7 +1623,8 @@ class Site:
                   lambda: P2Node(f"{net}.24", "SIMBLN", "INSIGHT", supervisor=True))
         self._try(f"{net}.22  SNMP    Niagara JACE",
                   lambda: SNMPAgent(f"{net}.22", "Tridium JACE-8000 Niagara 4.13.1.16 "
-                                                  "QNX 7.0 (supervisor for building B)"))
+                                                  "QNX 7.0 (supervisor for building B)",
+                                    name="JACE-B", location="Building B, mechanical room"))
         self._try(f"{net}.22  Fox     Niagara JACE (1911)",
                   lambda: BannerService(f"{net}.22", 1911, _fox_hello(
                       "JACE_B", "4.13.1.16", "QNX", "7.0.0", "Qnx-JACE8-0000-1A2B-3C4D"),
@@ -1578,7 +1643,8 @@ class Site:
         self._try(f"{net}.21  OPC UA  server (None endpoint, anonymous allowed)",
                   lambda: OPCUAServer(f"{net}.21"))
         self._try(f"{net}.22  HTTP    Niagara web UI",
-                  lambda: WebUI(f"{net}.22", 80, "Niagara Web Server", "Niagara Web Server/4.13"))
+                  lambda: WebUI(f"{net}.22", 80, "Niagara Web Server", "Niagara Web Server/4.13",
+                                login_path="/prelogin"))
         self._try(f"{net}.2   HTTP    Tracer SC+ web UI",
                   lambda: WebUI(f"{net}.2", 80, "Tracer SC+ - Log In", "Trane"))
         cert = _self_signed_cert("SC-1", "Trane", self._tmp)

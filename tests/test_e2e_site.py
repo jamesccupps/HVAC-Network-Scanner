@@ -117,14 +117,16 @@ def test_status_flags_are_read_and_summarised(full_scan):
     by_name = {p['name']: p for p in sc['objects']}
     assert by_name['AHU-2:FRZ-STAT']['status'] == 'in-alarm'
     assert by_name['AHU-3:SF-C']['status'] == 'overridden'
-    assert by_name['VAV-07:ZN-T']['status'] == 'fault'
+    # With why: the point's reliability, read for faulted points (2.17).
+    assert by_name['VAV-07:ZN-T']['status'] == 'fault (no sensor)'
+    assert by_name['VAV-07:ZN-T']['reliability'] == 'no-sensor'
     assert by_name['AHU-4:RA-H']['status'] == 'out-of-service'
     assert by_name['AHU-1:SA-T']['status'] == ''
     assert sc['point_flags'] == {'in-alarm': 1, 'fault': 1, 'overridden': 2,
                                  'out-of-service': 1}
     pxc = _by_instance(result)[2000]
     assert {p['name']: p for p in pxc['objects']}['HHW:CH1-KW']['status'] == \
-        'fault, out-of-service'
+        'fault (communication failure), out-of-service'
 
 
 def test_multi_state_values_read_as_their_state_text(full_scan):

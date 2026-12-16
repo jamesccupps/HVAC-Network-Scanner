@@ -321,15 +321,15 @@ def test_tcp_sweep_limits_connections_per_host(monkeypatch):
     open_now: dict[str, int] = {}
     peak: dict[str, int] = {}
 
-    async def fake_open(ip, port):
+    async def fake_connect(ip, port, timeout):
         import asyncio
         open_now[ip] = open_now.get(ip, 0) + 1
         peak[ip] = max(peak.get(ip, 0), open_now[ip])
         await asyncio.sleep(0.01)
         open_now[ip] -= 1
-        raise OSError("refused")
+        return False
 
-    monkeypatch.setattr(netsweep.asyncio, 'open_connection', fake_open)
+    monkeypatch.setattr(netsweep, '_connect', fake_connect)
     hosts = ['127.0.0.2', '127.0.0.3', '127.0.0.4']
     netsweep.tcp_sweep(((h, p) for p in range(1, 26) for h in hosts),
                        timeout=0.5, concurrency=256)
@@ -541,9 +541,24 @@ def test_json_is_written_atomically(tmp_path, monkeypatch):
     path = tmp_path / "scan.json"
     path.write_text('{"old": true}', encoding='utf-8')
 
-    def explode(*_a, **_kw):
-        raise OSError("disk full")
-    monkeypatch.setattr(engine_mod.json, 'dump', explode)
+    real_open = open
+
+    class HalfWritten:
+        """The temporary file, which fills up halfway through the write."""
+        def __init__(self, *a, **kw):
+            self.f = real_open(*a, **kw)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.f.close()
+
+        def write(self, text):
+            self.f.write(text[:5])
+            raise OSError("disk full")
+
+    monkeypatch.setattr(engine_mod, 'open', HalfWritten, raising=False)
     with pytest.raises(OSError):
         ScanResult().write_json(str(path))
     assert path.read_text(encoding='utf-8') == '{"old": true}'

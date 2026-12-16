@@ -23,6 +23,37 @@ log = logging.getLogger(__name__)
 # nothing on the far side sees a burst.
 _SEND_SPACING_S = 0.001
 
+# The MIB-II system group (1.3.6.1.2.1.1.N.0), all asked for in one GET:
+# what the device is, its vendor's object ID, how long it has been up, and
+# the contact, name and location the site gave it.
+SYSTEM_FIELDS = {1: 'sys_descr', 2: 'sys_object_id', 3: 'uptime', 4: 'sys_contact',
+                 5: 'sys_name', 6: 'sys_location'}
+
+
+def _system_oid(n: int) -> bytes:
+    return bytes([0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, n, 0x00])
+
+
+def _oid_text(raw: bytes) -> str:
+    """An encoded OBJECT IDENTIFIER as dotted numbers."""
+    if not raw:
+        return ''
+    parts = [min(raw[0] // 40, 2), raw[0] - 40 * min(raw[0] // 40, 2)]
+    n = 0
+    for b in raw[1:]:
+        n = (n << 7) | (b & 0x7F)
+        if not b & 0x80:
+            parts.append(n)
+            n = 0
+    return '.'.join(str(p) for p in parts)
+
+
+def _uptime(ticks: int) -> str:
+    """TimeTicks (hundredths of a second) as '12 d 3 h' / '3 h 20 min'."""
+    m = ticks // 6000
+    d, h, m = m // 1440, (m // 60) % 24, m % 60
+    return f"{d} d {h} h" if d else f"{h} h {m} min" if h else f"{m} min"
+
 
 class SNMPScanner:
     """Raw UDP SNMP v1/v2c scanner for sysDescr (OID 1.3.6.1.2.1.1.1.0)."""
@@ -73,8 +104,15 @@ class SNMPScanner:
                     pending = [h for h in hosts if h not in found]
                     if not pending:
                         break
+                    refused: set[str] = set()
                     self._sweep(sock, pending, comm, found, stop_event, progress,
-                                round_no=i, rounds=len(comms))
+                                round_no=i, rounds=len(comms), refused=refused)
+                    # An SNMPv1 agent missing one of the system objects
+                    # answers the whole GET with an error: ask those for
+                    # sysDescr alone.
+                    again = [h for h in pending if h in refused and h not in found]
+                    if again and not (stop_event and stop_event.is_set()):
+                        self._sweep(sock, again, comm, found, stop_event, None, fields=(1,))
         except OSError as e:
             self._log(f"  SNMP socket error: {e}")
 
@@ -85,8 +123,10 @@ class SNMPScanner:
 
     def _sweep(self, sock: socket.socket, hosts: list[str], community: bytes,
                found: dict[str, dict[str, Any]], stop_event, progress,
-               round_no: int = 0, rounds: int = 1) -> None:
-        pkt = self._build_snmp_get(community)
+               round_no: int = 0, rounds: int = 1,
+               refused: Optional[set[str]] = None,
+               fields: tuple = tuple(SYSTEM_FIELDS)) -> None:
+        pkt = self._build_snmp_get(community, fields)
         wanted = set(hosts)
         total = len(hosts) * rounds
         base = len(hosts) * round_no
@@ -101,18 +141,20 @@ class SNMPScanner:
                 time.sleep(_SEND_SPACING_S)
             if progress and n % 32 == 0:
                 progress(base + n // 2, total)
-            self._drain(sock, wanted, found, community, wait=0.0)
+            self._drain(sock, wanted, found, community, wait=0.0, refused=refused)
         deadline = time.monotonic() + self.timeout
-        while time.monotonic() < deadline and wanted - found.keys():
+        while time.monotonic() < deadline and wanted - found.keys() - (refused or set()):
             if stop_event and stop_event.is_set():
                 return
             self._drain(sock, wanted, found, community,
-                        wait=min(0.2, max(0.0, deadline - time.monotonic())))
+                        wait=min(0.2, max(0.0, deadline - time.monotonic())),
+                        refused=refused)
         if progress:
             progress(base + len(hosts), total)
 
     def _drain(self, sock: socket.socket, wanted: set[str],
-               found: dict[str, dict[str, Any]], community: bytes, wait: float) -> None:
+               found: dict[str, dict[str, Any]], community: bytes, wait: float,
+               refused: Optional[set[str]] = None) -> None:
         """Read every reply already queued, waiting up to `wait` for the first.
 
         Bounded in time as well: a host flooding the socket would otherwise
@@ -138,10 +180,14 @@ class SNMPScanner:
                 continue
             descr = self._parse_snmp_response(resp)
             if descr is None:
+                if refused is not None and self._error_status(resp):
+                    refused.add(ip)
                 continue
             found[ip] = {'ip': ip, 'port': 161, 'sys_descr': descr,
+                         **self._parse_system(resp),
                          'community': clean_text(community.decode('latin-1'))}
-            self._log(f"  SNMP at {ip}: {descr[:80]}")
+            name = found[ip].get('sys_name')
+            self._log(f"  SNMP at {ip}: {descr[:80]}" + (f" (name {name})" if name else ""))
 
     # -- wire format ------------------------------------------------------
 
@@ -159,13 +205,15 @@ class SNMPScanner:
         return bytes([0x80 | len(raw)]) + raw
 
     @classmethod
-    def _build_snmp_get(cls, community: bytes) -> bytes:
+    def _build_snmp_get(cls, community: bytes, fields: "tuple[int, ...]" = (1,)) -> bytes:
+        """A v1 GET for the system group objects `fields` (1 = sysDescr)."""
         L = cls._ber_len
-        oid = bytes([0x06, 0x08, 0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00])
         null_val = bytes([0x05, 0x00])
-        varbind = oid + null_val
-        varbind_seq = bytes([0x30]) + L(len(varbind)) + varbind
-        varbind_list = bytes([0x30]) + L(len(varbind_seq)) + varbind_seq
+        varbinds = b''
+        for n in fields:
+            varbind = bytes([0x06, 0x08]) + _system_oid(n) + null_val
+            varbinds += bytes([0x30]) + L(len(varbind)) + varbind
+        varbind_list = bytes([0x30]) + L(len(varbinds)) + varbinds
         request_id = bytes([0x02, 0x01, 0x01])
         error_status = bytes([0x02, 0x01, 0x00])
         error_index = bytes([0x02, 0x01, 0x00])
@@ -198,10 +246,10 @@ class SNMPScanner:
         return int.from_bytes(data[idx + 1:idx + 1 + n], 'big'), idx + 1 + n
 
     @classmethod
-    def _parse_snmp_response(cls, data: bytes) -> Optional[str]:
+    def _value_after(cls, data: bytes, oid: bytes) -> Optional[tuple[int, bytes]]:
+        """(tag, contents) of the value that follows OID `oid` in a reply."""
         try:
-            oid_marker = bytes([0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00])
-            pos = data.find(oid_marker)
+            pos = data.find(oid)
             if pos < 1:
                 return None
             # Step back over the OID's tag+length to find the varbind, then
@@ -214,12 +262,60 @@ class SNMPScanner:
             val_len, idx = cls._read_ber_len(data, idx + 1)
             if idx + val_len > len(data):
                 return None
-            if val_tag == 0x04:
-                return clean_text(data[idx:idx + val_len].decode('utf-8', errors='replace'))
-            # An INTEGER wider than 8 octets is malformed, and a huge one
-            # cannot be printed at all (Python's 4,300-digit limit).
-            if val_tag == 0x02 and val_len <= 8:
-                return str(int.from_bytes(data[idx:idx + val_len], 'big'))
-        except (IndexError, UnicodeDecodeError) as e:
+            return val_tag, data[idx:idx + val_len]
+        except IndexError as e:
             log.debug("snmp parse: %s", e)
+            return None
+
+    @classmethod
+    def _parse_snmp_response(cls, data: bytes) -> Optional[str]:
+        """sysDescr from a reply, or None."""
+        got = cls._value_after(data, _system_oid(1))
+        if got is None:
+            return None
+        val_tag, raw = got
+        if val_tag == 0x04:
+            return clean_text(raw.decode('utf-8', errors='replace'))
+        # An INTEGER wider than 8 octets is malformed, and a huge one cannot
+        # be printed at all (Python's 4,300-digit limit).
+        if val_tag == 0x02 and len(raw) <= 8:
+            return str(int.from_bytes(raw, 'big'))
         return None
+
+    @classmethod
+    def _parse_system(cls, data: bytes) -> dict[str, str]:
+        """The other system group objects in a reply: sys_object_id, uptime,
+        sys_contact, sys_name, sys_location (those it has)."""
+        out: dict[str, str] = {}
+        for n, key in SYSTEM_FIELDS.items():
+            if n == 1:
+                continue
+            got = cls._value_after(data, _system_oid(n))
+            if got is None:
+                continue
+            tag, raw = got
+            if tag == 0x04 and raw:
+                text = clean_text(raw.decode('utf-8', errors='replace')).strip()
+                if text:
+                    out[key] = text[:200]
+            elif tag == 0x06 and 0 < len(raw) <= 64:
+                out[key] = _oid_text(raw)
+            elif tag == 0x43 and len(raw) <= 5:          # TimeTicks
+                out[key] = _uptime(int.from_bytes(raw, 'big'))
+        return out
+
+    @classmethod
+    def _error_status(cls, data: bytes) -> int:
+        """A reply's error-status (0 = none, or not readable)."""
+        try:
+            _n, idx = cls._read_ber_len(data, 1)              # message SEQUENCE
+            for _ in range(2):                                # version, community
+                n, idx = cls._read_ber_len(data, idx + 1)
+                idx += n
+            _n, idx = cls._read_ber_len(data, idx + 1)       # the PDU
+            n, idx = cls._read_ber_len(data, idx + 1)        # request-id
+            idx += n
+            n, idx = cls._read_ber_len(data, idx + 1)        # error-status
+            return int.from_bytes(data[idx:idx + n], 'big') if n <= 4 else 0
+        except IndexError:
+            return 0

@@ -105,31 +105,49 @@ def _lookup_default_creds(model_text: str, vendor_id) -> str:
 # unitary controller) and only set the model from modelName, so on a second
 # site a Tracer Ensemble server was called a unitary controller, an Insight
 # workstation a Desigo CC server, and every DXR2 a "Desigo PXC" controller.
-# Descriptions here follow the makers' catalogues.
-_KNOWN_MODELS: list[tuple[str, str, str, str]] = [
+# Descriptions here follow the makers' catalogues. The last field is the
+# product's published factory login, or '' where none is known: a model on
+# this list gets that and nothing guessed from its vendor.
+_KNOWN_MODELS: list[tuple[str, str, str, str, str]] = [
     ('siemens', 'dxr2.e10pl', 'Field Controller',
      'Desigo DXR2 compact room automation station with built-in VAV damper '
-     'actuator and pressure sensor'),
+     'actuator and pressure sensor', ''),
     ('siemens', 'dxr2.e12p', 'Field Controller',
      'Desigo DXR2 compact room automation station with pressure sensor '
-     '(VAV, fan coil, radiant ceiling)'),
+     '(VAV, fan coil, radiant ceiling)', ''),
     ('siemens', 'dxr2.e18', 'Field Controller',
-     'Desigo DXR2 room automation station, 18 I/O, pressure sensor'),
-    ('siemens', 'dxr2', 'Field Controller', 'Desigo DXR2 room automation station'),
+     'Desigo DXR2 room automation station, 18 I/O, pressure sensor', ''),
+    ('siemens', 'dxr2', 'Field Controller', 'Desigo DXR2 room automation station', ''),
     ('siemens', 'siemens bacnet field panel', 'Automation Station',
-     'Siemens PXC field panel (APOGEE PXC, BACnet firmware)'),
-    ('siemens', 'pxc4', 'Automation Station', 'Desigo PXC4 automation station'),
-    ('siemens', 'pxc5', 'Automation Station', 'Desigo PXC5 automation station'),
-    ('siemens', 'pxc7', 'Automation Station', 'Desigo PXC7 automation station'),
-    ('siemens', 'desigo cc', 'Management Station', 'Desigo CC building management server'),
+     'Siemens PXC field panel (APOGEE PXC, BACnet firmware)', ''),
+    ('siemens', 'pxc4', 'Automation Station', 'Desigo PXC4 automation station',
+     DEFAULT_CREDS['Siemens Desigo PXC']),
+    ('siemens', 'pxc5', 'Automation Station', 'Desigo PXC5 automation station',
+     DEFAULT_CREDS['Siemens Desigo PXC']),
+    ('siemens', 'pxc7', 'Automation Station', 'Desigo PXC7 automation station',
+     DEFAULT_CREDS['Siemens Desigo PXC']),
+    ('siemens', 'desigo cc', 'Management Station', 'Desigo CC building management server',
+     DEFAULT_CREDS['Siemens Desigo CC']),
     ('siemens', 'insight', 'Management Station',
-     'Siemens Insight management workstation (APOGEE; succeeded by Desigo CC)'),
+     'Siemens Insight management workstation (APOGEE; succeeded by Desigo CC)',
+     DEFAULT_CREDS['Siemens Desigo Insight']),
+    ('trane', 'tracer sc', 'Supervisory Controller',
+     'BACnet supervisory controller with integrated web server and LonWorks gateway',
+     'admin / Tracer1$'),
+    ('trane', 'symbio', 'Field Controller', 'Trane Symbio programmable controller', ''),
+    ('trane', 'uc400', 'Field Controller', 'Trane Tracer UC400 unitary controller', ''),
+    ('trane', 'uc600', 'Field Controller', 'Trane Tracer UC600 programmable controller', ''),
     ('trane', 'tes workstation', 'Management Station',
-     'Trane Tracer Ensemble building management server'),
-    ('trane', 'tr200', 'Variable Frequency Drive', 'Trane TR200 HVAC variable-frequency drive'),
-    ('yaskawa', 'hv60', 'Variable Frequency Drive', 'Yaskawa HV600 HVAC variable-frequency drive'),
+     'Trane Tracer Ensemble building management server', ''),
+    ('trane', 'tr200', 'Variable Frequency Drive', 'Trane TR200 HVAC variable-frequency drive', ''),
+    ('yaskawa', 'hv60', 'Variable Frequency Drive', 'Yaskawa HV600 HVAC variable-frequency drive',
+     ''),
+    ('contemporary', 'basrt', 'BACnet Router', 'BACnet/IP to MS/TP router',
+     DEFAULT_CREDS['Contemporary Controls BASRT-B']),
+    ('johnson', 'fec', 'Field Controller', 'Johnson Controls Metasys field equipment controller',
+     ''),
     ('', 'melcobems', 'Gateway',
-     'MelcoBEMS MINI: one Mitsubishi Electric indoor unit on BACnet'),
+     'MelcoBEMS MINI: one Mitsubishi Electric indoor unit on BACnet', ''),
 ]
 
 
@@ -138,10 +156,12 @@ _MOXA_PRODUCT = re.compile(r"\b(nport|mgate|oncell)[ -]?([a-z]?\d{3,5}[a-z0-9-]*
 _MOXA_FAMILIES = {'nport': 'NPort', 'mgate': 'MGate', 'oncell': 'OnCell'}
 
 
-def _known_model(vendor: str, model: str, firmware: str) -> "Optional[tuple[str, str]]":
-    """(device type, description) for a reported model we know, else None."""
+def _known_model(vendor: str, model: str,
+                 firmware: str) -> "Optional[tuple[str, str, str]]":
+    """(device type, description, factory login) for a reported model we
+    know, else None."""
     v, m = vendor.lower(), model.lower()
-    for vendor_part, prefix, kind, description in _KNOWN_MODELS:
+    for vendor_part, prefix, kind, description, creds in _KNOWN_MODELS:
         if vendor_part in v and m.startswith(prefix):
             if prefix == 'siemens bacnet field panel':
                 # The model string is the same for both; the firmware says which.
@@ -149,7 +169,7 @@ def _known_model(vendor: str, model: str, firmware: str) -> "Optional[tuple[str,
                 size = ('Modular ' if fw.startswith('PXME') else
                         'Compact ' if fw.startswith('EPXC') else '')
                 description = f'Siemens PXC {size}field panel (APOGEE PXC, BACnet firmware)'
-            return kind, description
+            return kind, description, creds
     return None
 
 
@@ -198,24 +218,42 @@ def fingerprint_device(dev: dict[str, Any],
     has_ftp = 21 in ip_services
     has_s7 = 102 in ip_services
     has_http = 80 in ip_services or 443 in ip_services
+    is_bacnet = str(protocol).startswith('BACnet')
+    # Reached through a router (an MS/TP device, or one on a network behind
+    # one): its address is the router's, and so are the web page and login
+    # found there.
+    routed = is_bacnet and snet not in (None, '')
+    known = None
+
+    # --- A BACnet device that names its own model ----------------------
+    if is_bacnet and reported_model:
+        # The device's own modelName is ground truth, and what is known about
+        # that product goes with it. The guesses further down (instance
+        # numbering, APDU size, which ports are open) are for devices that do
+        # not say. Until 2.17 they ran first and only the model was replaced
+        # afterwards, so their type, description and default login stayed:
+        # a Trane controller with a 1,024-byte APDU was a "Supervisory
+        # Controller" with the Tracer SC password whatever it reported, and a
+        # Siemens device numbered like 2000 got the Desigo PXC password.
+        info['model'] = reported_model
+        vendor = ' '.join(str(x or '') for x in (
+            props.get('vendor_name'), dev.get('vendor_name'),
+            BACNET_VENDORS.get(vendor_id, '') if vendor_id is not None else ''))
+        known = _known_model(vendor, reported_model, str(props.get('firmware_revision') or ''))
+        if known:
+            info['device_type'], info['description'], info['default_creds'] = known
+        else:
+            info['device_type'] = ('MSTP Field Controller' if protocol == 'BACnet/MSTP'
+                                   else 'Controller')
+            info['default_creds'] = _lookup_default_creds(reported_model, vendor_id)
 
     # --- Trane --------------------------------------------------------
-    if vendor_id == VENDOR_TRANE:
-        # 'tracer sc' covers SC and SC+; the device reports which.
-        #
-        # This used to key off `instance in (33333, 22222)`, which are simply
-        # the device instances configured at the site this was developed
-        # against — an arbitrary local convention, not a protocol fact. An SC+
-        # numbered 1 elsewhere fell through to the UC800/UC600 branch and was
-        # reported as a unitary controller.
-        if 'tracer sc' in reported_model.lower():
-            info['model'] = reported_model
-            info['device_type'] = 'Supervisory Controller'
-            info['description'] = 'BACnet supervisory controller with integrated web server and LonWorks gateway'
-            info['default_creds'] = 'admin / Tracer1$'
-            if has_http:
-                info['web_url'] = f"https://{ip}"
-        elif max_apdu == 1024:
+    elif vendor_id == VENDOR_TRANE:
+        # Without a reported model. This used to key off `instance in (33333,
+        # 22222)`, which are simply the device instances configured at the
+        # site this was developed against — an arbitrary local convention,
+        # not a protocol fact.
+        if max_apdu == 1024:
             info['model'] = 'Trane Tracer SC/SC+'
             info['device_type'] = 'Supervisory Controller'
             info['description'] = 'Trane BACnet supervisory controller'
@@ -241,9 +279,8 @@ def fingerprint_device(dev: dict[str, Any],
         inst_prefix = instance // 1000 if instance else 0
 
         # NB: `instance % 1000 == 0` below is a site addressing convention, not
-        # a Siemens property. It is kept as a weak hint for panels that do not
-        # answer ReadProperty, but a reported modelName overrides it at the end
-        # of this function.
+        # a Siemens property. It is a weak hint, used only for panels that do
+        # not report their model.
         if instance and instance % 1000 == 0 and has_nucleus_ftp:
             info['model'] = 'Siemens Desigo PXC Automation Station'
             info['device_type'] = 'Automation Station'
@@ -345,9 +382,12 @@ def fingerprint_device(dev: dict[str, Any],
             info['description'] = 'BACnet/IP to MS/TP router'
             info['web_url'] = f"http://{ip}"
         elif 'nucleus' in banner:
-            info['model'] = 'Siemens Desigo PXC (via FTP)'
-            info['device_type'] = 'Automation Station'
-            info['description'] = 'Siemens controller identified by Nucleus RTOS FTP server'
+            # Nucleus is an embedded operating system Siemens panels use, and
+            # so do devices from other makers: one hint, so "likely".
+            info['model'] = 'Likely Siemens controller (Nucleus FTP server)'
+            info['device_type'] = 'Controller'
+            info['description'] = ('FTP server of the Nucleus embedded OS, which Siemens '
+                                   'PXC panels run (as do other makers\' devices)')
 
     # --- Siemens APOGEE P2 --------------------------------------------
     elif protocol == 'APOGEE P2':
@@ -370,7 +410,8 @@ def fingerprint_device(dev: dict[str, Any],
     # --- KNXnet/IP -------------------------------------------------------
     elif protocol == 'KNXnet/IP':
         families = [s.get('family') for s in dev.get('services') or []]
-        info['model'] = dev.get('name') or 'KNXnet/IP device'
+        # Its reply carries the name the site gave it (shown as its name),
+        # not a product: no model.
         info['device_type'] = ('KNX IP Router' if 'Routing' in families
                                else 'KNX IP Interface')
         info['description'] = (f"KNX {dev.get('medium', '')} gateway, individual address "
@@ -404,40 +445,38 @@ def fingerprint_device(dev: dict[str, Any],
         info['description'] = ('Answers Moxa\'s device search on UDP 4800, used by NPort '
                                'serial device servers and MGate and OnCell gateways')
 
+    # --- Modbus TCP ------------------------------------------------------
+    elif protocol == 'Modbus TCP':
+        # What the device said about itself, if anything: its model name,
+        # product name or Report Server ID text.
+        named = [str(dev.get(k) or '').strip() for k in ('model_name', 'product_name', 'product')]
+        named = [n for n in named if n and n != 'Unknown']
+        info['model'] = named[0] if named else ''
+        info['device_type'] = 'Modbus Device'
+        info['description'] = {
+            'device_id': 'Named itself in a Read Device Identification answer',
+            'report_server_id': 'Named itself in a Report Server ID answer',
+            'holding_register_read': 'Answered a register read; it gives no name',
+            'exception_response': 'Answered with a Modbus exception; it gives no name',
+        }.get(str(dev.get('detected_via') or ''), '')
+
     # --- SNMP devices -------------------------------------------------
     elif protocol == 'SNMP':
-        descr = (dev.get('sys_descr') or '').lower()
-        if 'siemens' in descr or 'desigo' in descr:
-            info['model'] = 'Siemens Desigo Controller'
-            info['device_type'] = 'Controller'
-        elif 'trane' in descr or 'tracer' in descr:
-            info['model'] = 'Trane Controller'
-            info['device_type'] = 'Controller'
+        # Its own description, word for word: "Siemens" in it used to make it
+        # a "Siemens Desigo Controller", which it need not be.
+        descr = ' '.join(str(dev.get('sys_descr') or '').split())
+        info['model'] = descr[:60] + ('…' if len(descr) > 60 else '')
+        info['description'] = descr[:240]
 
     # Fallback model from vendor ID
     if not info['model'] and vendor_id is not None:
         info['model'] = BACNET_VENDORS.get(vendor_id, f'Vendor #{vendor_id}') + ' Controller'
         info['device_type'] = 'Controller'
 
-    # The device's own modelName beats anything we inferred. Applied before
-    # credential resolution so the DEFAULT_CREDS match runs against the real
-    # product name rather than a guess. This also aligns the JSON/GUI
-    # 'identified_model' with the CSV export, which already preferred
-    # properties.model_name — the two used to disagree on the same device.
-    if reported_model:
-        info['model'] = reported_model
-        vendor = ' '.join(str(x or '') for x in (
-            props.get('vendor_name'), dev.get('vendor_name'),
-            BACNET_VENDORS.get(vendor_id, '') if vendor_id is not None else ''))
-        known = _known_model(vendor, reported_model, str(props.get('firmware_revision') or ''))
-        if known:
-            info['device_type'], info['description'] = known
-        if not info['device_type']:
-            info['device_type'] = 'Controller'
-
     # Fill default credentials from the shared table when no branch above
-    # produced a model-specific value.
-    if not info['default_creds']:
+    # produced a model-specific value (a known model keeps its own, even
+    # when that is none).
+    if not info['default_creds'] and not known:
         info['default_creds'] = _lookup_default_creds(info['model'], vendor_id)
 
     # Default web URL if we haven't set one
@@ -446,5 +485,11 @@ def fingerprint_device(dev: dict[str, Any],
             info['web_url'] = f"https://{ip}"
         elif 80 in ip_services:
             info['web_url'] = f"http://{ip}"
+
+    if routed:
+        # The router's web page and login, not this device's: an MS/TP
+        # controller has no login of its own to try.
+        info['web_url'] = ''
+        info['default_creds'] = ''
 
     return info

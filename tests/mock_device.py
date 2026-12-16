@@ -74,6 +74,8 @@ class MockBACnetDevice:
             70: _cs(model), 44: _cs('5.20'), 12: _cs('5.20'),
             28: _cs('mock device'), 98: bytes([0x21, 0x01]),
             139: bytes([0x21, 0x0F]),
+            120: bytes([0x21, vendor_id]), 62: bytes([0x22]) + max_apdu.to_bytes(2, 'big'),
+            107: bytes([0x91, 0x03]),
         }
         # Bind an ephemeral port, not 47808. Hardcoding the BACnet port makes
         # the suite fail on any machine already running a BACnet tool — which
@@ -138,6 +140,10 @@ class MockBACnetDevice:
 
     def _prop_value(self, otype, oinst, prop, array_index):
         if otype == 8:
+            if prop == 75:
+                # Answered at its own instance and at the wildcard 4194303,
+                # as unicast discovery asks it.
+                return bytes([0xC4]) + struct.pack('!I', (8 << 22) | self.instance)
             if prop == 76:
                 if array_index == 0:
                     return bytes([0x21, len(self.objects)]) if len(self.objects) < 256 \

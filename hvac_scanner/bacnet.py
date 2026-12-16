@@ -75,6 +75,14 @@ _ADAPT_FACTOR = 4           # times the slowest recent reply
 _ADAPT_FLOOR = 1.0          # seconds, never less
 _ADAPT_WINDOW = 16          # recent replies remembered per address
 
+# A window waiting on many addresses at once (the unicast probe, the BBMD
+# table reads) ends once answers have stopped: this long after the last one,
+# or as long again as that one took if longer. Controllers answer these in
+# milliseconds and the silent addresses are asked a second time anyway, so
+# waiting out the full timeout on a range of mostly empty addresses (twice)
+# was most of a remote subnet's discovery. Nothing heard: the full timeout.
+_QUIET_AFTER_S = 1.5
+
 # objectList entries that fail to read one after another before enumeration
 # stops. A device reporting a bogus count (a firmware bug, or 4,294,967,295
 # from a hostile one) would otherwise be asked for every index it claims.
@@ -578,8 +586,16 @@ class BACnetClient:
                 time.sleep(pace_s)
         pending = set(ips)
         acks: dict[str, Any] = {}
-        for data, addr in self._receive_until(time.monotonic() + self.timeout,
-                                              done=lambda: not pending):
+        started = time.monotonic()
+        last: list[float] = []                  # when the latest answer came
+
+        def deadline() -> float:
+            end = started + self.timeout
+            if last:
+                end = min(end, last[0] + max(_QUIET_AFTER_S, last[0] - started))
+            return end
+
+        for data, addr in self._receive_until(deadline, done=lambda: not pending):
             if addr[0] not in pending:
                 continue
             parsed = parser(data)
@@ -588,17 +604,21 @@ class BACnetClient:
                 pending.discard(addr[0])
             elif codec.parse_bvlc_result(data) == nak:
                 pending.discard(addr[0])
+            else:
+                continue
+            last[:] = [time.monotonic()]
         return acks
 
-    def _receive_until(self, deadline: float, done=None):
-        """Yield ``(data, addr)`` for every datagram until `deadline`, or until
-        `done()` says there is nothing left to wait for. Discovery phase only:
-        nothing else may be reading the socket."""
+    def _receive_until(self, deadline, done=None):
+        """Yield ``(data, addr)`` for every datagram until `deadline` (a time,
+        or a function giving the time, which may move it), or until `done()`
+        says there is nothing left to wait for. Discovery phase only: nothing
+        else may be reading the socket."""
         assert self._sock is not None
         old_timeout = self._sock.gettimeout()
         try:
             while not (done and done()):
-                remaining = deadline - time.monotonic()
+                remaining = (deadline() if callable(deadline) else deadline) - time.monotonic()
                 if remaining <= 0:
                     return
                 self._sock.settimeout(remaining)
@@ -855,7 +875,8 @@ class BACnetClient:
     def _request_many(self, requests: "list[tuple]",
                       parser: Callable[[bytes], Any],
                       stop_fn=None, pace_s: float = 0.002,
-                      timeout: Optional[float] = None) -> dict[Any, Any]:
+                      timeout: Optional[float] = None,
+                      quiet: bool = False) -> dict[Any, Any]:
         """Send one request to each of many devices and gather the replies.
 
         `requests` is ``[(ip, packet, invoke_id)]``, at most one per IP. The
@@ -867,6 +888,8 @@ class BACnetClient:
         A fourth element, ``(ip, packet, invoke_id, label)``, keys the result
         by `label` instead — for several requests through one router, told
         apart by their invoke IDs.
+
+        `quiet` ends the wait once answers have stopped (_QUIET_AFTER_S).
         """
         assert self._sock is not None
         keys = {(r[0], r[2]): (r[3] if len(r) > 3 else r[0]) for r in requests}
@@ -895,6 +918,9 @@ class BACnetClient:
                     break
                 if stop_fn and stop_fn():
                     break
+                elapsed = time.monotonic() - started
+                if quiet and last is not None and elapsed - last >= max(_QUIET_AFTER_S, last):
+                    break
                 self._read_and_route(min(0.25, deadline - time.monotonic()))
             with self._lock:
                 n = sum(1 for k in keys if self._pending.get(k) is not None)
@@ -902,7 +928,7 @@ class BACnetClient:
                 heard, last = n, time.monotonic() - started
             # (seconds waited, when the last reply came or None, replies) for
             # callers that log their wait (see _log_wait).
-            self.last_wait = (deadline - started, last, heard)
+            self.last_wait = (min(time.monotonic(), deadline) - started, last, heard)
             out: dict[str, Any] = {}
             with self._lock:
                 answered = {k: self._pending.get(k) for k in keys}
@@ -945,7 +971,7 @@ class BACnetClient:
         refused = 0
         waits: list[tuple] = []
 
-        def ask(addresses: "list[str]") -> None:
+        def ask(addresses: "list[str]", wait: Optional[float] = None) -> None:
             nonlocal refused
             for i in range(0, len(addresses), batch):
                 if stop_fn and stop_fn():
@@ -956,7 +982,7 @@ class BACnetClient:
                     reqs.append((ip, codec.build_read_property(
                         'Device', 4194303, 'objectIdentifier', invoke_id=inv), inv))
                 replies = self._request_many(reqs, parser=codec.parse_read_property_ack,
-                                             stop_fn=stop_fn)
+                                             stop_fn=stop_fn, quiet=True, timeout=wait)
                 waits.append(self.last_wait)
                 for ip, value in replies.items():
                     answered.add(ip)
@@ -978,7 +1004,11 @@ class BACnetClient:
         silent = [ip for ip in ips if ip not in answered]
         if found and silent and not (stop_fn and stop_fn()):
             before = len(found)
-            ask(silent)
+            # The devices here answered within `slowest` the first time: the
+            # second ask waits four times that (3 s at least), not the whole
+            # timeout, for addresses that are most likely empty.
+            slowest = max((w[1] for w in waits if w[1] is not None), default=self.timeout)
+            ask(silent, wait=min(self.timeout, max(2 * _QUIET_AFTER_S, 4 * slowest)))
             if len(found) > before:
                 self._log(f"  Asked {len(silent)} silent address(es) again; "
                           f"{len(found) - before} answered the second time.")
@@ -987,36 +1017,62 @@ class BACnetClient:
                       f"wildcard device instance (pre-2004 BACnet stacks); they "
                       f"need --bbmd or a scan from their own subnet.")
 
-        devices = []
+        devices = self._describe_many(found, stop_fn)
+        for dev in devices:
+            dev['discovered_via'] = 'unicast'
+        return devices
+
+    _DESCRIBE = ['vendorIdentifier', 'maxApduLengthAccepted', 'segmentationSupported']
+
+    def _describe_many(self, found: "dict[str, int]", stop_fn=None) -> list[dict[str, Any]]:
+        """`_describe_found` for many devices on their own addresses at once:
+        one ReadPropertyMultiple to each, the replies gathered in one window.
+        One after another, a remote subnet of a hundred controllers cost a
+        round trip each, and a timeout for each one that dropped its request.
+        Devices that don't answer it are read one property at a time."""
+        if not found:
+            return []
+        reqs = []
+        for ip, instance in found.items():
+            inv = self._next_invoke_id(ip)
+            reqs.append((ip, codec.build_read_property_multiple(
+                'Device', instance, self._DESCRIBE, invoke_id=inv), inv))
+        replies = self._request_many(reqs, parser=_rpm_values, stop_fn=stop_fn, quiet=True)
+        out = []
         for ip, instance in found.items():
             if stop_fn and stop_fn():
                 break
-            dev = self._describe_found(ip, instance)
-            dev['discovered_via'] = 'unicast'
-            devices.append(dev)
-        return devices
+            info = replies.get(ip)
+            out.append(self._found_dict(ip, instance, info) if info
+                       else self._describe_found(ip, instance))
+        return out
 
-    def _describe_found(self, ip: str, instance: int, dnet: Optional[int] = None,
-                        mac: Optional[int] = None) -> dict[str, Any]:
-        """Fill in what an I-Am would have said about a device found by a read."""
-        dadr = mac
-        names = ['vendorIdentifier', 'maxApduLengthAccepted', 'segmentationSupported']
-        info = self.read_property_multiple(ip, 'Device', instance, names,
-                                           dnet=dnet, dadr=dadr)
-        if not info:
-            info = {PROP_IDS[name]: val for name, val in self._read_each(
-                ip, 'Device', instance, names, dnet=dnet, dadr=dadr).items()}
+    def _found_dict(self, ip: str, instance: int, info: dict, dnet: Optional[int] = None,
+                    mac: Optional[int] = None) -> dict[str, Any]:
         vendor_id = info.get(PROP_IDS['vendorIdentifier'])
         seg = info.get(PROP_IDS['segmentationSupported'])
+        max_apdu = info.get(PROP_IDS['maxApduLengthAccepted'])
         return _iam_to_dict(IAmDevice(
             ip=ip, port=BACNET_PORT, instance=instance,
-            max_apdu=info.get(PROP_IDS['maxApduLengthAccepted']),
+            max_apdu=max_apdu if isinstance(max_apdu, int) else None,
             segmentation=({0: "Both", 1: "Transmit", 2: "Receive", 3: "None"}
                           .get(seg, str(seg)) if seg is not None else None),
             vendor_id=vendor_id if isinstance(vendor_id, int) else None,
             source_network=dnet,
             source_address=str(mac) if mac is not None else None,
         ))
+
+    def _describe_found(self, ip: str, instance: int, dnet: Optional[int] = None,
+                        mac: Optional[int] = None) -> dict[str, Any]:
+        """Fill in what an I-Am would have said about a device found by a read."""
+        dadr = mac
+        names = self._DESCRIBE
+        info = self.read_property_multiple(ip, 'Device', instance, names,
+                                           dnet=dnet, dadr=dadr)
+        if not info:
+            info = {PROP_IDS[name]: val for name, val in self._read_each(
+                ip, 'Device', instance, names, dnet=dnet, dadr=dadr).items()}
+        return self._found_dict(ip, instance, info, dnet=dnet, mac=mac)
 
     def probe_mstp_macs(self, router_ip: str, dnet: int, macs: "list[int]",
                         stop_fn=None, in_flight: int = 2,
@@ -1113,6 +1169,32 @@ class BACnetClient:
             props[name.replace('-', '_').replace(' ', '_')] = _stringify(val)
 
         return props
+
+    # Device properties that say how a device is doing rather than what it is:
+    # read in a request of their own, so a device that refuses one of them
+    # (or whose answer would not fit) does not lose its identity read.
+    STATUS_PROPERTIES = ['systemStatus', 'databaseRevision', 'serialNumber', 'localDate',
+                         'localTime', 'utcOffset', 'daylightSavingsStatus',
+                         'lastRestartReason']
+
+    def read_device_status(self, ip: str, instance: int, prefer_multiple: bool = True,
+                           dnet: Optional[int] = None,
+                           dadr: "str | int | bytes | None" = None) -> dict[str, Any]:
+        """{property name: value} for STATUS_PROPERTIES the device answers.
+
+        One ReadPropertyMultiple; a device that won't do that is asked only
+        for its status and clock, one property at a time.
+        """
+        raw: dict[int, Any] = {}
+        if prefer_multiple:
+            raw = self.read_property_multiple(ip, 'Device', instance, self.STATUS_PROPERTIES,
+                                              dnet=dnet, dadr=dadr)
+        if not raw:
+            raw = {PROP_IDS[n]: v for n, v in self._read_each(
+                ip, 'Device', instance, ['systemStatus', 'localDate', 'localTime'],
+                dnet=dnet, dadr=dadr).items()}
+        names = {PROP_IDS[n]: n for n in self.STATUS_PROPERTIES}
+        return {names[k]: v for k, v in raw.items() if k in names and v is not None}
 
     def read_object_list_count(self, ip: str, instance: int,
                                dnet: Optional[int] = None,
@@ -1678,6 +1760,7 @@ _POINT_PROPERTY_TYPES = {
     'firmwareRevision': ('string',),
     'applicationSoftwareVersion': ('string',),
     'statusFlags':  ('string',),           # BIT STRING, decoded to hex by the codec
+    'reliability':  ('uint',),             # why a point is in fault
     'stateText':    ('string_list',),      # BACnetARRAY of CharacterString
     # Trend logs, schedules, network ports (METADATA_PROPERTIES_BY_TYPE)
     'enable':                   ('bool',),

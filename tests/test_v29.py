@@ -184,7 +184,7 @@ def test_gui_lists_alarm_routing(gui_app):
     assert [r[1] for r in rows] == ["Notification Class", "Notification Class"]
     assert rows[0][4] == "device 1100" and rows[0][5] == "priority 64 / 64 / 200"
     assert rows[1][7] == "no recipients"
-    assert gui_app.notebook.tab(2, 'text') == "Trends, Schedules & Alarms"
+    assert gui_app.notebook.tab(gui_app._meta_tab, 'text') == "Trends, Schedules & Alarms"
     lines = {k: v for kind, k, v in gui_app._detail_lines(dev) if kind == 'kv'}
     assert lines['Alarm classes'] == "2 (1 with no recipients)"
     assert "routes to network 9 via 10.0.4.5:47808 (available)" in lines['BACnet/IP']

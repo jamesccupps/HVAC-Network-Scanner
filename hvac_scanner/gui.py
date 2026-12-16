@@ -38,9 +38,9 @@ from typing import Any, Optional
 from . import __version__, limits
 from . import settings as settings_mod
 from .device_profiles import SCAN_DEPTHS
-from .engine import ScanEngine, ScanOptions
-from .report import (recipient_summary, trend_interval, trend_records, trend_state,
-                     week_summary)
+from .engine import ScanEngine, ScanOptions, ScanResult
+from .report import (build_findings, clock_difference, findings_table, recipient_summary,
+                     trend_interval, trend_records, trend_state, week_summary)
 from .text import clean_text, spreadsheet_cell
 
 log = logging.getLogger(__name__)
@@ -503,12 +503,18 @@ class HVACNetworkScannerGUI:
         export_menu.add_separator()
         export_menu.add_command(label="Devices (CSV)…", command=lambda: self._export('csv'))
         export_menu.add_command(label="Point list (CSV)…", command=lambda: self._export('points'))
+        export_menu.add_command(label="Findings (CSV)…", command=lambda: self._export('findings'))
         export_menu.add_command(label="Full results (JSON)…", command=lambda: self._export('json'))
         export_menu.add_separator()
         export_menu.add_command(label="Classification report (TXT)…",
                                 command=lambda: self._export('txt'))
         self.export_btn['menu'] = export_menu
         self.export_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        # A saved scan (JSON export) back in the window: its tables, findings,
+        # exports and comparison, without scanning again.
+        self.open_btn = ttk.Button(row2_tail, text="Open…", style="Link.TButton",
+                                   command=self.open_scan)
+        self.open_btn.pack(side=tk.RIGHT, padx=(6, 4))
 
         self._build_advanced(cfg)
 
@@ -561,6 +567,7 @@ class HVACNetworkScannerGUI:
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         self._build_devices_tab()
+        self._build_findings_tab()
         self._build_points_tab()
         self._build_meta_tab()
         self._build_registers_tab()
@@ -832,6 +839,52 @@ class HVACNetworkScannerGUI:
         self.ctx_menu.add_separator()
         self.ctx_menu.add_command(label="Ping Device", command=self._ctx_ping)
 
+    def _build_findings_tab(self) -> None:
+        """What the survey report lists first, in the window: one row per item
+        of each finding, worst first. Double-click a row for why it matters."""
+        tab = ttk.Frame(self.notebook, style="Dark.TFrame")
+        self.notebook.add(tab, text="Findings")
+        self._findings_tab = tab
+        self.findings_tree = self._make_tree(tab, "findings", [
+            ("severity", "Severity", 80), ("finding", "Finding", 380),
+            ("item", "Address / item", 170), ("details", "Details", 600),
+        ])
+        self.findings_tree.tag_configure("high", foreground=Colors.RED)
+        self.findings_tree.tag_configure("medium", foreground=Colors.YELLOW)
+        self._finding_why: dict[str, str] = {}
+        self.findings_tree.bind("<Double-Button-1>", self._on_finding_double_click)
+        menu = self._menu(self.root)
+        menu.add_command(label="Copy row(s)", command=lambda: self._copy_rows(self.findings_tree))
+        menu.add_command(label="Why it matters", command=lambda: self._on_finding_double_click(None))
+        self.findings_tree.bind("<Button-3>",
+                                lambda e: self._popup_for(self.findings_tree, menu, e))
+
+    def _fill_findings(self) -> None:
+        self._clear_tree(self.findings_tree)
+        self._finding_why = {}
+        findings = []
+        if self.result:
+            try:
+                findings = build_findings(self.result.to_dict())
+            except Exception:                    # the tables still show; say so
+                log.exception("findings failed")
+                self.log_message("Could not work out the findings; the report has them.")
+        for f in findings:
+            self._finding_why[f.title] = f.why
+        for severity, title, item, details in findings_table(findings):
+            self._insert(self.findings_tree, (severity, title, item, details),
+                         (severity,) if severity in ("high", "medium") else ())
+        self.notebook.tab(self._findings_tab,
+                          text=f"Findings  {len(findings)}" if findings else "Findings")
+
+    def _on_finding_double_click(self, _event) -> None:
+        sel = self.findings_tree.selection()
+        if not sel:
+            return
+        vals = self.findings_tree.item(sel[0]).get('values', [])
+        if len(vals) >= 2 and self._finding_why.get(str(vals[1])):
+            messagebox.showinfo(str(vals[1]), self._finding_why[str(vals[1])], parent=self.root)
+
     def _build_points_tab(self) -> None:
         tab = ttk.Frame(self.notebook, style="Dark.TFrame")
         self.notebook.add(tab, text="BACnet Points")
@@ -890,6 +943,7 @@ class HVACNetworkScannerGUI:
 
     def _build_meta_tab(self) -> None:
         tab = ttk.Frame(self.notebook, style="Dark.TFrame")
+        self._meta_tab = tab
         self.notebook.add(tab, text="Trends, Schedules & Alarms")
         self.meta_tree = self._make_tree(tab, "meta", [
             ("device", "Device", 170), ("type", "Object Type", 130),
@@ -1061,12 +1115,18 @@ class HVACNetworkScannerGUI:
         return all(t in hay for t in terms)
 
     def _current_tree(self) -> Optional[ttk.Treeview]:
+        """The table on the tab now showing, found by widget (a table lives
+        inside its tab), not by the tab's position, which moves when a tab
+        is added; None for the raw view."""
         try:
-            idx = self.notebook.index(self.notebook.select())
+            tab = str(self.notebook.select())
         except tk.TclError:
             return None
-        return [self.device_tree, self.points_tree, self.meta_tree, self.reg_tree,
-                self.svc_tree, None][idx]
+        for tree in (self.device_tree, self.findings_tree, self.points_tree, self.meta_tree,
+                     self.reg_tree, self.svc_tree):
+            if tab and str(tree).startswith(tab + "."):
+                return tree
+        return None
 
     def _on_filter_typed(self) -> None:
         """The box changed: it holds the filter of the table on screen."""
@@ -1376,14 +1436,7 @@ class HVACNetworkScannerGUI:
         self._live_counts = {k: 0 for k in self._live_counts}
         self._flagged_points = 0
         self._update_chips()
-
-        for tree in (self.device_tree, self.points_tree, self.meta_tree, self.reg_tree,
-                     self.svc_tree):
-            self._clear_tree(tree)
-        self._dev_by_iid.clear()
-        self._set_details(None)
-        self.raw_text.delete("1.0", tk.END)
-        self._raw_dirty = False
+        self._clear_results()
         self._show_progress("Starting", 0, 0)
         self.log_message("")
         self.log_message(f"Scan started {datetime.now():%Y-%m-%d %H:%M:%S}: "
@@ -1392,6 +1445,49 @@ class HVACNetworkScannerGUI:
 
         threading.Thread(target=self._run_scan, args=(opts,), daemon=True,
                          name="hvac-scan").start()
+
+    def _clear_results(self) -> None:
+        for tree in (self.device_tree, self.findings_tree, self.points_tree, self.meta_tree,
+                     self.reg_tree, self.svc_tree):
+            self._clear_tree(tree)
+        self.notebook.tab(self._findings_tab, text="Findings")
+        self._dev_by_iid.clear()
+        self._set_details(None)
+        self.raw_text.delete("1.0", tk.END)
+        self._raw_dirty = False
+
+    def open_scan(self) -> None:
+        """Show a saved scan (a JSON export) as if it had just run."""
+        if self.scan_running:
+            return
+        path = filedialog.askopenfilename(
+            title="Open a saved scan (JSON)",
+            filetypes=[("Scan JSON", "*.json"), ("All files", "*.*")])
+        if path:
+            self.load_scan_file(path)
+
+    def load_scan_file(self, path: str) -> bool:
+        from . import diff as diffmod
+        try:
+            result = ScanResult.from_dict(diffmod.load_scan(path))
+        except (OSError, ValueError) as e:
+            messagebox.showerror("Open scan", f"Could not read {path}:\n{e}")
+            return False
+        self._streamed = set()
+        self._streamed_points = 0
+        self._live_counts = {k: 0 for k in self._live_counts}
+        self._flagged_points = 0
+        self._clear_results()
+        self.result = result
+        self._populate_results()
+        self.export_btn.configure(state='normal')
+        self.compare_btn.configure(state='normal')
+        self.progress.configure(mode='determinate', maximum=1, value=1)
+        self.progress_label.configure(text="")
+        self._set_status(f"Opened {Path(path).name}", Colors.ACCENT)
+        self.log_message(f"Opened saved scan {path}: {result.made_by or 'unknown version'}, "
+                         f"scanned {result.started_at or 'at an unknown time'}")
+        return True
 
     def _confirm_size(self, networks: list[str]) -> bool:
         """Ask before a scan of more than _CONFIRM_HOSTS addresses in all.
@@ -1892,6 +1988,7 @@ class HVACNetworkScannerGUI:
             self._rows['devices'].sort(key=order)
         self._apply_filter_to(self.device_tree)
 
+        self._fill_findings()
         self._raw_dirty = True
         if self.notebook.select() == str(self._raw_tab):
             self._fill_raw()
@@ -1947,7 +2044,10 @@ class HVACNetworkScannerGUI:
 
         model = props.get('model_name', '') or fp.get('model', '')
         description = props.get('description', '') or fp.get('description', '')
-        return (protocol, dev.get('ip', '?'), address, props.get('object_name', ''),
+        # The name the site gave it: a BACnet object name, or the name a KNX
+        # or LonWorks/IP device reports (left blank until 2.17).
+        name = props.get('object_name', '') or dev.get('name', '')
+        return (protocol, dev.get('ip', '?'), address, name,
                 model, vendor, fp.get('device_type', ''), fp.get('web_url', ''),
                 fp.get('default_creds', ''), description)
 
@@ -2019,7 +2119,16 @@ class HVACNetworkScannerGUI:
         kv("Firmware", props.get('firmware_revision'))
         kv("App version", props.get('application_software_version'))
         kv("Location", props.get('location'))
+        kv("Serial", props.get('serial_number'))
         kv("Description", props.get('description') or fp.get('description'))
+        if any(k in props for k in ('system_status', 'local_time', 'database_revision')):
+            out.append(('h', "Status", ''))
+            kv("Status", props.get('system_status'))
+            if props.get('local_time'):
+                kv("Clock", f"{props['local_time']} "
+                            f"({clock_difference(props.get('clock_offset_s'))})")
+            kv("Database rev", props.get('database_revision'))
+            kv("Last restart", props.get('last_restart_reason'))
         out.append(('h', "Access", ''))
         kv("Web UI", fp.get('web_url') or "none detected")
         kv("Default creds", fp.get('default_creds'))
@@ -2081,6 +2190,8 @@ class HVACNetworkScannerGUI:
             out.append(('h', "Service", ''))
             kv("Service", dev.get('service'))
             kv("Title", dev.get('title'))
+            kv("Redirects to", dev.get('redirect'))
+            kv("Login realm", dev.get('auth_realm'))
             kv("Server", dev.get('server'))
             kv("Banner", dev.get('banner'))
             kv("TLS", dev.get('tls_summary'))
@@ -2089,9 +2200,36 @@ class HVACNetworkScannerGUI:
                     "accepted without a client certificate"
                     if dev.get('tls_client_cert_required') is False
                     else "client certificate required"))
+        if dev.get('protocol') == 'Modbus TCP':
+            out.append(('h', "Modbus", ''))
+            for key, label in (('vendor', "Vendor"), ('product', "Product"),
+                               ('product_name', "Product name"), ('model_name', "Model name"),
+                               ('version', "Version"), ('vendor_url', "Vendor URL"),
+                               ('user_application_name', "Application")):
+                if dev.get(key) not in (None, '', 'Unknown'):
+                    kv(label, dev.get(key))
+            kv("Found by", {'device_id': "Read Device Identification",
+                            'report_server_id': "Report Server ID",
+                            'holding_register_read': "a register read",
+                            'exception_response': "an exception reply"}.get(
+                                str(dev.get('detected_via') or '')))
         if dev.get('sys_descr'):
             out.append(('h', "SNMP", ''))
             kv("sysDescr", dev.get('sys_descr'))
+            kv("sysName", dev.get('sys_name'))
+            kv("sysLocation", dev.get('sys_location'))
+            kv("sysContact", dev.get('sys_contact'))
+            kv("sysObjectID", dev.get('sys_object_id'))
+            kv("Up", dev.get('uptime'))
+        cip = dev.get('cip') or {}
+        if cip:
+            out.append(('h', "EtherNet/IP", ''))
+            kv("Product", cip.get('product_name'))
+            kv("Vendor ID", cip.get('vendor_id'))
+            kv("Device type", cip.get('device_type'))
+            kv("Product code", cip.get('product_code'))
+            kv("Revision", cip.get('revision'))
+            kv("Serial", cip.get('serial'))
         if dev.get('protocol') == 'KNXnet/IP':
             out.append(('h', "KNXnet/IP", ''))
             kv("Name", dev.get('name'))
@@ -2444,6 +2582,8 @@ class HVACNetworkScannerGUI:
             'csv': ("Devices CSV", ".csv", f"hvac_scan_{stamp}_devices", self.result.write_csv),
             'points': ("Point list CSV", ".csv", f"hvac_scan_{stamp}_points",
                        self.result.write_points_csv),
+            'findings': ("Findings CSV", ".csv", f"hvac_scan_{stamp}_findings",
+                         self.result.write_findings),
             'json': ("Scan JSON", ".json", f"hvac_scan_{stamp}", self.result.write_json),
             'html': ("Survey report", ".html", f"hvac_survey_{stamp}", self.result.write_html),
             'txt': ("Classification report", ".txt", f"hvac_scan_{stamp}_classification",

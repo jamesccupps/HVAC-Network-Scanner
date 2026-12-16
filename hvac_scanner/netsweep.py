@@ -23,6 +23,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import struct
+import sys
 import threading
 from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Optional
@@ -76,6 +78,66 @@ MAX_CONCURRENCY = 512
 PER_HOST_LIMIT = 2
 
 
+# Windows: SIO_TCP_INITIAL_RTO, with TCP_INITIAL_RTO_PARAMETERS {USHORT Rtt;
+# UCHAR MaxSynRetransmissions} = {unspecified, no retransmissions}.
+_SIO_TCP_INITIAL_RTO = 0x98000011
+_NO_SYN_RETRANSMISSIONS = struct.pack('<HBx', 0xFFFF, 0xFE)
+_wsa_ioctl = None
+
+
+def fast_refusal(sock: socket.socket) -> bool:
+    """Have a refused connection on `sock` reported at once.
+
+    Windows answers a connection refused with a reset by sending the SYN
+    again, twice, and reports the refusal only after about two seconds; the
+    sweep's one-second wait ran out first, so every closed port on a live
+    host cost a full second (25 ports, two at a time, 13 s a host). With no
+    SYN retransmissions the reset ends the attempt at once. Nothing is lost:
+    the first retransmission of a SYN that got no answer at all comes a
+    second after it, when the sweep has stopped waiting anyway. Linux reports
+    a reset at once already. Returns whether the setting was applied.
+    """
+    global _wsa_ioctl
+    if sys.platform != 'win32':
+        return False
+    try:
+        if _wsa_ioctl is None:
+            import ctypes
+            from ctypes import wintypes
+            fn = ctypes.WinDLL('ws2_32', use_last_error=True).WSAIoctl
+            fn.argtypes = [ctypes.c_size_t, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                           ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                           ctypes.c_void_p, ctypes.c_void_p]
+            fn.restype = ctypes.c_int
+            _wsa_ioctl = (fn, ctypes, wintypes)
+        fn, ctypes, wintypes = _wsa_ioctl
+        got = wintypes.DWORD(0)
+        return fn(sock.fileno(), _SIO_TCP_INITIAL_RTO, _NO_SYN_RETRANSMISSIONS,
+                  len(_NO_SYN_RETRANSMISSIONS), None, 0, ctypes.byref(got), None, None) == 0
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+async def _connect(ip: str, port: int, timeout: float) -> bool:
+    """One connection attempt: whether `ip`:`port` accepted it. Closed again
+    at once; nothing is sent."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    except OSError as e:
+        log.debug("sweep socket: %s", e)
+        return False
+    try:
+        sock.setblocking(False)
+        fast_refusal(sock)
+        await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock, (ip, port)),
+                               timeout)
+        return True
+    except (OSError, asyncio.TimeoutError, ValueError):
+        return False
+    finally:
+        sock.close()
+
+
 def tcp_sweep(targets: Iterable[tuple[str, int]], *,
               timeout: float,
               concurrency: int = 256,
@@ -110,18 +172,6 @@ def tcp_sweep(targets: Iterable[tuple[str, int]], *,
             except Exception:
                 log.exception("progress callback failed")
 
-    async def attempt(ip: str, port: int) -> bool:
-        try:
-            _reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(ip, port), timeout)
-        except (OSError, asyncio.TimeoutError, ValueError):
-            return False
-        writer.close()
-        try:
-            await asyncio.wait_for(writer.wait_closed(), 1.0)
-        except (OSError, asyncio.TimeoutError):
-            pass
-        return True
 
     async def limited(ip: str, port: int) -> bool:
         sem = limits.get(ip)
@@ -132,7 +182,7 @@ def tcp_sweep(targets: Iterable[tuple[str, int]], *,
             async with sem:
                 if stop_event is not None and stop_event.is_set():
                     return False
-                return await attempt(ip, port)
+                return await _connect(ip, port, timeout)
         finally:
             users[ip] -= 1
             if not users[ip]:

@@ -45,7 +45,26 @@ _TRACKED_FIELDS: list[tuple[str, str]] = [
     ('properties.application_software_version', 'app software'),
     ('ip', 'address'),
     ('object_count', 'object count'),
+    # Raised by the controller whenever its program or database changes.
+    ('properties.database_revision', 'database revision'),
 ]
+
+# Options that change how many objects a scan reads from a device. Object
+# counts from scans that differ in any of them are not compared: a "normal"
+# baseline against a "quick" scan reported every controller as changed.
+_DEPTH_OPTIONS = ('scan_depth', 'max_objects_per_device', 'deep_scan')
+
+
+def _depth(scan: dict[str, Any]) -> Optional[tuple]:
+    options = (scan.get('coverage') or {}).get('options')
+    if not isinstance(options, dict):
+        return None                       # an export older than 2.5: assume alike
+    return tuple(options.get(k) for k in _DEPTH_OPTIONS)
+
+
+def _counts_comparable(baseline: dict[str, Any], current: dict[str, Any]) -> bool:
+    a, b = _depth(baseline), _depth(current)
+    return a is None or b is None or a == b
 
 
 @dataclass
@@ -254,6 +273,9 @@ def diff_scans(baseline: dict[str, Any], current: dict[str, Any]) -> ScanDiff:
     """
     passes = (current.get('coverage') or {}).get('passes')
     passes = passes if isinstance(passes, dict) else {}
+    base_passes = (baseline.get('coverage') or {}).get('passes')
+    base_passes = base_passes if isinstance(base_passes, dict) else {}
+    counts_comparable = _counts_comparable(baseline, current)
     dup_now = duplicate_instances(current.get('devices', []))
     duplicated = set(dup_now) | set(duplicate_instances(baseline.get('devices', [])))
     base_devs = {device_key(d, duplicated): d for d in baseline.get('devices', [])}
@@ -266,7 +288,14 @@ def diff_scans(baseline: dict[str, Any], current: dict[str, Any]) -> ScanDiff:
     )
 
     for key in cur_devs.keys() - base_devs.keys():
-        out.added.append(cur_devs[key])
+        dev = cur_devs[key]
+        # Of a protocol the baseline did not scan: not new, just not seen then.
+        gap = _unscanned_pass(dev, base_passes)
+        if gap:
+            out.not_compared.setdefault(
+                f"{pass_gap(gap, str(base_passes[gap]))} in the baseline", []).append(dev)
+        else:
+            out.added.append(dev)
     for key in base_devs.keys() - cur_devs.keys():
         dev = base_devs[key]
         gap = _unscanned_pass(dev, passes)
@@ -279,6 +308,12 @@ def diff_scans(baseline: dict[str, Any], current: dict[str, Any]) -> ScanDiff:
         before, after = base_devs[key], cur_devs[key]
         changes = []
         for path, label in _TRACKED_FIELDS:
+            if path == 'object_count' and not (
+                    counts_comparable and not before.get('cut_short')
+                    and not after.get('cut_short')):
+                # Read at another depth, or cut short by the time limit:
+                # a different count says nothing about the device.
+                continue
             b, a = _get(before, path), _get(after, path)
             # A field absent from one side is not a change — an earlier scan
             # run without --deep has no object count, and reporting that as a
@@ -331,7 +366,7 @@ def format_text(diff: ScanDiff, show_unchanged: bool = False) -> str:
     if diff.not_compared:
         n = sum(len(v) for v in diff.not_compared.values())
         gap_lines += ["", f"NOT COMPARED ({n})", "-" * 70]
-        gap_lines += [f"  ? {why}: {len(devs)} device(s) from the baseline not checked"
+        gap_lines += [f"  ? {why}: {len(devs)} device(s) not compared"
                       for why, devs in diff.not_compared.items()]
 
     if not diff.has_changes:
