@@ -2382,8 +2382,7 @@ class HVACNetworkScannerGUI:
             advisory_list = advisories.describe()
         except Exception:                   # the box must open whatever the list does
             advisory_list = "not available"
-        messagebox.showinfo(
-            "About HVAC Network Scanner",
+        text = (
             f"HVAC Network Scanner {__version__}\n\n"
             "Multi-protocol discovery for building automation networks: "
             "BACnet/IP and MS/TP, BACnet/SC endpoints, Modbus TCP, APOGEE P2, "
@@ -2393,8 +2392,44 @@ class HVACNetworkScannerGUI:
             "Only scan networks you own or are authorized to assess. Small "
             "field controllers can misbehave under probe load; use the rate "
             "limit in Advanced on fragile sites.\n\n"
-            "https://github.com/jamesccupps/HVAC-Network-Scanner",
-            parent=self.root)
+            "https://github.com/jamesccupps/HVAC-Network-Scanner")
+        if self._offer_install():
+            # The executable run from where it was downloaded: offer to put it
+            # in the Start menu and Installed apps, as winget's --install does.
+            if messagebox.askyesno(
+                    "About HVAC Network Scanner",
+                    text + "\n\nThis copy runs from where it is. Install it for your "
+                    "account (Start menu and Installed apps, no administrator rights "
+                    "needed)? It keeps updating itself either way.", parent=self.root):
+                self._install_for_user()
+            return
+        messagebox.showinfo("About HVAC Network Scanner", text, parent=self.root)
+
+    def _offer_install(self) -> bool:
+        from . import updater
+        if sys.platform != "win32" or updater.install_kind() != "exe":
+            return False
+        from . import install
+        try:
+            return not install.is_installed_copy()
+        except Exception:
+            return False
+
+    def _install_for_user(self) -> None:
+        from . import install, updater
+        if install.install() == 0:
+            here = updater.current_exe()
+            self.log_message(f"Installed for this account at {install.install_dir()}.")
+            messagebox.showinfo(
+                "Installed",
+                f"HVAC Network Scanner is in the Start menu and Installed apps, at "
+                f"{install.install_dir()}.\n\nThis copy ({here}) is no longer needed; "
+                f"you can delete it once you close it.", parent=self.root)
+        else:
+            messagebox.showerror(
+                "Not installed",
+                f"The scanner could not be installed; the reason is in "
+                f"{updater.update_log()}.", parent=self.root)
 
     # -- updates ------------------------------------------------------------
     #
@@ -2785,6 +2820,14 @@ def _update_args(argv: list[str]) -> "tuple[Optional[int], Optional[str]]":
                                      restart="--no-restart" not in argv[4:]), None
     if "--self-test" in argv[1:]:
         return _self_test(), None
+    # Installing for this user, and removing it (install.py): winget, the
+    # Store and Installed apps run these, and nothing opens.
+    if "--install" in argv[1:]:
+        from . import install
+        return install.install(), None
+    if "--uninstall" in argv[1:]:
+        from . import install
+        return install.uninstall(quiet="--quiet" in argv[1:]), None
     if "--updated" in argv[1:]:
         updater.cleanup_after_update()
         return None, f"Updated to {__version__}."
@@ -2813,6 +2856,10 @@ def main() -> None:
     from . import updater
     if updater.install_kind() == "exe":
         updater.tidy()
+        # The version Installed apps shows, if this is the installed copy
+        # and an update changed it while the scanner wasn't the one running.
+        from . import install
+        install.refresh_version()
     # Windows DPI awareness — must be before Tk() creation
     try:
         import ctypes

@@ -454,6 +454,12 @@ def finish_update(target, pid, new_exe=None, restart: bool = True) -> int:
         if restart:
             _spawn([target, "--update-failed"], cwd=target.parent)
         return 1
+    # Installed apps shows the new version, when this is the installed copy.
+    try:
+        from . import install
+        install.refresh_version(target)
+    except Exception as e:
+        _ulog(f"update: couldn't update the version Installed apps shows: {e!r}")
     if not restart:
         # The old copy has ended, so its .old file can go now.
         try:
@@ -476,6 +482,13 @@ def tidy(exe: Optional[Path] = None) -> None:
         old_copy(exe).unlink(missing_ok=True)
     except OSError:
         pass
+    # What installing over a running copy left (install.copy_into_place).
+    for p in list(exe.parent.glob("HVACNetworkScanner.old-*.exe")) + list(
+            exe.parent.glob("HVACNetworkScanner.install-*.exe")):
+        try:
+            p.unlink()
+        except OSError:
+            pass
     mine = parse_version(__version__) or (0, 0, 0)
     for p in Path(tempfile.gettempdir()).glob("HVACNetworkScanner-update-*"):
         v = parse_version(p.name[len("HVACNetworkScanner-update-"):])

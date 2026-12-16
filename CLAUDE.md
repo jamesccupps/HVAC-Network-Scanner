@@ -76,3 +76,16 @@ VirusTotal not answering, is a warning. Only release builds are uploaded
 (VirusTotal shares uploads with the security vendors). To scan a published
 release again, after a false-positive report say, run the `VirusTotal`
 workflow by hand with its tag.
+
+## Installing
+
+`HVACNetworkScanner.exe --install` (hvac_scanner/install.py) installs the exe
+for the current user: `%LOCALAPPDATA%\Programs\HVAC Network Scanner`, a Start
+menu shortcut `HVAC Network Scanner.lnk`, and the Installed apps key
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\HVAC Network Scanner`
+(with `--uninstall` / `--uninstall --quiet` as its uninstall commands). winget
+and the Microsoft Store run `--install` silently and read that key: its name is
+the winget ProductCode, so never rename the key, the folder or the exe. The
+installed copy updates itself like any other; `install.refresh_version` keeps
+the key's DisplayVersion current. `packaging/test_install.ps1` runs install,
+start and quiet uninstall on the built exe in CI.

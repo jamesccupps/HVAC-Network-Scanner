@@ -75,6 +75,7 @@ a = Analysis(
         'hvac_scanner.fingerprint',
         'hvac_scanner.gui',
         'hvac_scanner.icon',
+        'hvac_scanner.install',
         'hvac_scanner.knx',
         'hvac_scanner.launch',
         'hvac_scanner.limits',

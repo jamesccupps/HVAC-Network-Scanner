@@ -156,6 +156,20 @@ rather not install anything on — grab `HVACNetworkScanner.exe` from the
 [latest release](https://github.com/jamesccupps/HVAC-Network-Scanner/releases).
 One ~13 MB file, no installer, no runtime.
 
+It runs from wherever you put it. To have it in the Start menu and Installed
+apps instead, for your account and without administrator rights, choose
+**About → Yes** in the scanner, or run
+
+```powershell
+.\HVACNetworkScanner.exe --install
+```
+
+which copies it to `%LOCALAPPDATA%\Programs\HVAC Network Scanner` silently
+(exit code 0 when it worked). The installed copy updates itself like any
+other, and Installed apps shows its version. Remove it from **Settings → Apps
+→ Installed apps**, or with `HVACNetworkScanner.exe --uninstall` (`--quiet`
+for no message); your settings folder, `%APPDATA%\HVACNetworkScanner`, stays.
+
 To build it yourself:
 
 ```bash
@@ -389,6 +403,9 @@ Exit codes:
 
 ### v2.17.0 (not yet released)
 
+- **Install for your account**: `--install` (or About) puts the executable
+  in the Start menu and Installed apps, no administrator rights needed; it
+  keeps updating itself, and Installed apps removes it.
 - **Findings in the window, and out of it**: a Findings tab, a findings CSV
   from Export, and `--findings` (CSV or JSON) for ticketing systems.
 - **Open a saved scan** in the window, and `--compare OLD NEW` to compare two
