@@ -31,6 +31,7 @@ hvac_scanner/
 ├── limits.py         Bounds for the number settings, shared by the CLI, GUI and profiles
 ├── text.py           Device text made safe for logs and spreadsheets
 ├── updater.py        In-app updates: signed manifest check, download, exe swap
+├── install.py        --install / --uninstall: the exe for this user (Start menu, Installed apps)
 ├── ed25519.py        Pure-Python Ed25519 (RFC 8032) for the update manifest
 ├── update_key.py     Public keys: the release manifest's and the advisory list's
 ├── icon.py           The application icon, drawn in code (PNG and ICO writers)
@@ -199,6 +200,30 @@ engine callbacks put events on a `queue.Queue`; the Tk thread drains it every
 100 ms (`_pump`), writing log lines in batches, drawing devices as they
 arrive, and updating the progress bar. The final result arrives as a `done`
 event.
+
+### Installing (install.py)
+
+The Windows executable is portable. `--install` (what winget and the
+Microsoft Store run, and About's offer) copies the running exe to
+`%LOCALAPPDATA%\Programs\HVAC Network Scanner`, under another name first and
+renamed into place (a running copy there is renamed aside: Windows lets a
+running exe be renamed, not overwritten), makes a Start menu shortcut through
+the shell's IShellLink (ctypes, no pywin32), and writes the Installed apps
+entry and App Paths under HKCU. Its key name, `HVAC Network Scanner`, is
+winget's ProductCode: it never changes. The exit code is all winget sees;
+the reason for a failure goes to the update log.
+
+The installed copy updates itself like any copy; `refresh_version` sets the
+entry's DisplayVersion after a swap (in the downloaded exe's
+`finish_update`) and as the window starts. `--uninstall [--quiet]` removes
+the shortcut and the keys, and the installed copy: at once if it is not the
+one running, otherwise a hidden `cmd` deletes it (renamed first, so a copy
+installed again meanwhile is not the one deleted), the leftovers beside it
+and the folder once the process has ended. The paths reach `cmd` through
+environment variables read with delayed expansion, so no character in a
+folder's name is taken as a command. The settings folder stays.
+
+`packaging/test_install.ps1` runs it all on the built exe in CI.
 
 ### Updates (updater.py)
 

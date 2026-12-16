@@ -84,6 +84,7 @@ def test_the_signed_file_is_tested_then_hashed_then_attested():
         "check_signatures.ps1 -Publisher 'CN=James Cupps, O=James Cupps'",
         "--self-test",
         "./packaging/test_update.ps1",
+        "./packaging/test_install.ps1",
         "HVACNetworkScanner.exe.sha256",
         "name: HVACNetworkScanner-windows-exe",
     )]

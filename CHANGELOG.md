@@ -7,9 +7,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 From a full review of 2.16.0 (2026-12-16): what the scanner reports is
 checked against what devices say, scans are faster, and more of what each
-device knows about itself is read.
+device knows about itself is read. And the executable can install itself.
 
 ### Added
+
+- **Install for your account**: `HVACNetworkScanner.exe --install` (or
+  **About → Yes**) copies the executable to `%LOCALAPPDATA%\Programs\HVAC
+  Network Scanner` and adds it to the Start menu and Installed apps, with no
+  administrator rights and nothing shown; the exit code says whether it
+  worked. The installed copy updates itself as before, and Installed apps
+  shows its version. `--uninstall` (Installed apps' Uninstall) removes it,
+  `--quiet` without a message; the settings folder stays. This is what winget
+  and the Microsoft Store will run.
 
 - **Findings in the window**: a Findings tab lists what the survey report
   lists first, one row per item, worst first; double-click a row for why it
