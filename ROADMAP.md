@@ -5,8 +5,10 @@ section. Nothing here is a promise of a date. If something you need is
 missing, open an issue — that is how items get onto this list and how they
 move up it.
 
-Shipped work moves to [CHANGELOG.md](CHANGELOG.md): most recently PyPI
-releases and checks of the BBMD tables (2.15.0), two rounds of fixes from
+Shipped work moves to [CHANGELOG.md](CHANGELOG.md): most recently findings
+in the window, saved scans and `--compare`, controller status and clocks,
+fault reasons and faster sweeps (2.17.0), PyPI releases and checks of the
+BBMD tables (2.15.0), two rounds of fixes from
 external reviews (2.14), code-signed builds (2.13.1), the self-updating
 advisory list (2.13.0), LonWorks/IP detection and OPC UA identity (2.11.0)
 and the in-app updater (2.10.0).
@@ -55,7 +57,6 @@ vendor software, and never a write to a panel.
   hub's own Device object. Opt-in, since it joins the secure network.
 - **What each device supports**: read `protocolServicesSupported` once per
   device, skip ReadPropertyMultiple where it is not, and show the list.
-- **`databaseRevision` in the diff**, as a "program changed" signal.
 - **Give up on a silent device sooner**: one that answers I-Am but no reads
   costs about a minute today, one after another behind a router.
 
@@ -68,23 +69,13 @@ From the 2026-11-06 review's feature ideas:
   starts (hosts, protocols, estimated load).
 - **A share-safe export**: hosts as H1…Hn, with serials, locations, host IDs
   and communities removed, for sending a scan to a vendor.
-- **Duplicate MS/TP MACs** on one trunk as a finding (duplicate device
-  instances already are).
-- **A findings-only CSV/JSON** for ticketing systems.
 - **GUI**: a visible keyboard focus, keyboard access to the right-click
   actions, and rescaling when the window moves between monitors.
 
 From the 2026-11-21 review:
 
-- **Controller clocks**: each device's local date, time and UTC offset, and
-  a finding for clocks more than a few minutes off (schedules run at the
-  wrong time).
-- **Why a point is in fault**: `reliability` beside the fault flag (no
-  sensor, open loop, over range), and each device's `systemStatus`.
 - **Who holds an override**: for overridden commandable points, the
   priority that holds the value (8 is an operator).
-- **Open a saved scan** in the window, and `hvac-scanner --compare a.json
-  b.json` to compare two files without scanning.
 - **A report that is easy to move around in**: a contents line with counts,
   and long tables that fold.
 - **Rescan only what was cut short**: the devices that hit the time limit,
@@ -95,15 +86,14 @@ From the 2026-11-21 review:
 Most of a scan is fixed waits, not work (one site's devices-only scan: 98 s,
 of which 6.6 s reading).
 
-- **The independent passes side by side**: BACnet, Modbus, P2, KNX,
-  LonWorks, gateways, Services and SNMP use different ports and send each
-  device one probe; together they would take a third off that scan. It
-  changes how much the scanner sends at once, so it comes with a check of
-  the rate limit and the "gentle" preset.
-- **Closed ports known at once on Windows**, which retries a refused
-  connection for 2 s (each closed port costs the sweep's whole timeout).
-- **Shorter discovery waits** where devices answer directly, set from the
-  last-answer times the scan log carries since 2.16.
+- **The TCP passes beside BACnet**: Modbus, P2 and Services use other ports
+  than BACnet and could run during its discovery waits (the one-request UDP
+  passes run side by side since 2.17). It changes how much the scanner sends
+  at once, so it comes with a check of the rate limit and the "gentle"
+  preset.
+- **Shorter Who-Is and MS/TP waits**, set from the last-answer times the
+  scan log carries since 2.16 (the unicast probe and BBMD reads end once
+  answers stop since 2.17; MS/TP devices answer slowly, so those wait).
 
 ## Later / under consideration
 

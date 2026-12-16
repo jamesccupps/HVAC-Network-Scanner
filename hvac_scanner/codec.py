@@ -968,9 +968,12 @@ def parse_read_property_ack(data: bytes) -> Any:
     if idx is None:
         return None
     try:
-        # Collect application-tagged values until closing tag 3 (0x3F)
+        # Up to the closing tag 3 that ends the value, found by walking tags:
+        # stopping at the first 0x3F byte at a tag position ended a value
+        # with a nested construct of its own at that construct's closing tag.
+        end = _value_end(data, idx)
         values: list[Any] = []
-        while idx < len(data) and data[idx] != 0x3F:
+        while idx < end:
             val, idx = _parse_app_value(data, idx)
             values.append(val)
 
@@ -1291,6 +1294,14 @@ def _parse_app_value(data: bytes, idx: int) -> tuple[Any, int]:
             return text.decode('utf-8', errors='replace'), vend
         if encoding == 4:  # UCS-2
             return text.decode('utf-16-be', errors='replace'), vend
+        if encoding == 1 and len(text) >= 2:
+            # IBM/Microsoft DBCS: two octets of code page, then the text in
+            # it. Read as Latin-1 they came out as two stray characters.
+            body = text[2:]
+            try:
+                return body.decode(f"cp{int.from_bytes(text[:2], 'big')}", errors='replace'), vend
+            except LookupError:
+                return body.decode('latin-1', errors='replace'), vend
         if encoding == 3:  # UCS-4
             return text.decode('utf-32-be', errors='replace'), vend
         # 5 = ISO 8859-1; the DBCS/JIS sets (1, 2) are not decodable without
@@ -1304,10 +1315,13 @@ def _parse_app_value(data: bytes, idx: int) -> tuple[Any, int]:
         if length == 4 and whole:
             # 255 in any field means "unspecified" (a schedule's "every
             # year"); printing it as year 2155 or month 255 was nonsense.
+            # Calendars also use month 13/14 (odd, even months) and day
+            # 32/33/34 (last, odd, even days), which printed as numbers.
             y, m, d, _dow = value_bytes
-            return "-".join("*" if v == 255 else f"{v:0{w}d}"
-                            for v, w in ((1900 + y if y != 255 else 255, 4),
-                                         (m, 2), (d, 2))), vend
+            year = "*" if y == 255 else f"{1900 + y:04d}"
+            month = {13: "odd", 14: "even", 255: "*"}.get(m, f"{m:02d}")
+            day = {32: "last", 33: "odd", 34: "even", 255: "*"}.get(d, f"{d:02d}")
+            return f"{year}-{month}-{day}", vend
         return value_bytes.hex(), vend
     if tag_num == 11:  # Time
         if length == 4 and whole:

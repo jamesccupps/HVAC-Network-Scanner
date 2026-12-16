@@ -40,6 +40,7 @@ hvac_scanner/
 tools/sim_site.py     Simulated BAS site on loopback — used by tests/test_e2e_site.py
 tools/gui_demo.py     Drives the GUI through a scan of the simulator, takes a screenshot
 tools/advisory_watch.py  Rebuilds the advisory list from CISA's CSAF feed (daily workflow)
+tools/update_vendor_ids.py  Refreshes the BACnet vendor table from ASHRAE's registry (by hand)
 packaging/signing.py  Makes the signing keys; signs and verifies latest.json and the advisory list
 ```
 
@@ -138,6 +139,13 @@ No host has more than two attempts open at once (a semaphore per address),
 which matters when the target list is short and port-major order cannot
 spread the load.
 
+On Windows each attempt's socket asks for no SYN retransmissions
+(`SIO_TCP_INITIAL_RTO`, `netsweep.fast_refusal`). Windows otherwise answers a
+reset by retrying the SYN for about two seconds, longer than the sweep's
+one-second wait, so every closed port on a live host cost the whole wait.
+A SYN that got no answer at all would be retried only after a second, when
+the sweep has stopped waiting anyway, so nothing is lost.
+
 After the sweep, hosts are identified on a small thread pool (16), one host
 per worker, each host's ports in sequence: Modbus unit-ID probing over one
 TCP session, or the service banner probes. A service probe is cut off 15
@@ -147,15 +155,22 @@ reads.
 
 ### SNMP
 
-One UDP socket sends a GET to every host (1 ms apart), then collects replies
-for one timeout period. Further community strings are tried only against
-hosts that stayed silent.
+One UDP socket sends a GET for the system group (sysDescr, sysObjectID,
+sysUpTime, sysContact, sysName, sysLocation) to every host (1 ms apart), then
+collects replies for one timeout period. A v1 agent missing one of those
+objects answers the whole GET with an error; those hosts are asked for
+sysDescr alone. Further community strings are tried only against hosts that
+stayed silent.
 
 ### ScanEngine
 
 `run()` executes on one thread (the GUI's worker or the CLI's main thread).
-Protocol passes are sequential: BACnet (discovery, unicast discovery, deep
-scans, MS/TP), Modbus, APOGEE P2, services, SNMP, then fingerprinting. A
+Protocol passes run in this order: BACnet (discovery, unicast discovery,
+deep scans, MS/TP), Modbus, APOGEE P2, then KNXnet/IP, LonWorks/IP, serial
+gateways and SNMP side by side (`_run_side_by_side`: each sends one request
+per address and waits a fixed time, so together they take one wait; each
+pass's log is held and written whole, in that order), then services, then
+fingerprinting. A
 `threading.Event` (`stop_event`) is checked between passes, between devices
 and between batches for cooperative abort; partial results are always
 fingerprinted and returned.

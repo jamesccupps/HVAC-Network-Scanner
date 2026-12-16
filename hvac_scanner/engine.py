@@ -37,8 +37,11 @@ from typing import Any, Callable, Optional
 from . import __version__, codec
 from .bacnet import BACnetClient
 from .constants import (
+    BACNET_DEVICE_STATUS,
     BACNET_LOGGING_TYPES,
     BACNET_NETWORK_TYPES,
+    BACNET_RELIABILITY,
+    BACNET_RESTART_REASONS,
     BACNET_UNITS,
     DEFAULT_POINT_PROPERTIES,
     METADATA_PROPERTIES_BY_TYPE,
@@ -239,6 +242,46 @@ class ScanResult:
     remote_mstp: Optional[dict[str, Any]] = None
     # Seconds each pass took (and the BACnet deep scan and MS/TP within it).
     seconds: dict[str, float] = field(default_factory=dict)
+    # For a scan read back from a file: the scanner that made it.
+    made_by: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ScanResult":
+        """A scan export read back (what write_json writes), to show in the
+        window, export again or compare. The identification an export keeps
+        at the top level (identified_model, device_type, ...) goes back into
+        each device's fingerprint."""
+        cov = data.get('coverage') if isinstance(data.get('coverage'), dict) else {}
+        r = cls()
+        r.started_at = str(data.get('scan_time') or '')
+        try:
+            r.elapsed = float(data.get('elapsed_seconds') or 0)
+        except (TypeError, ValueError):
+            r.elapsed = 0.0
+        r.targets = [str(t) for t in data.get('targets') or []]
+        r.made_by = str(data.get('scanner') or '') or None
+        r.passes = {str(k): str(v) for k, v in (cov.get('passes') or {}).items()}
+        r.stopped = bool(cov.get('stopped'))
+        r.options = dict(cov.get('options') or {})
+        r.bacnet_port = cov.get('bacnet_port')
+        r.local_address = cov.get('local_address')
+        r.outside_targets = dict(cov.get('outside_targets') or {})
+        r.remote_mstp = cov.get('remote_mstp')
+        r.seconds = {str(k): v for k, v in (cov.get('seconds') or {}).items()
+                     if isinstance(v, (int, float))}
+        for k, v in (data.get('counts') or {}).items():
+            if isinstance(v, int) and not isinstance(v, bool):
+                r.counts[str(k)] = v
+        for d in data.get('devices') or []:
+            if not isinstance(d, dict):
+                continue
+            dev = dict(d)
+            dev['_fingerprint'] = {key: dev.pop(src, '') or '' for key, src in (
+                ('model', 'identified_model'), ('device_type', 'device_type'),
+                ('web_url', 'web_url'), ('default_creds', 'default_creds'),
+                ('description', 'description'))}
+            r.devices.append(dev)
+        return r
 
     # -- export helpers -------------------------------------------------
 
@@ -259,7 +302,7 @@ class ScanResult:
         return {
             'scan_time': self.started_at,
             'elapsed_seconds': round(self.elapsed, 2),
-            'scanner': f'HVAC Network Scanner v{__version__}',
+            'scanner': self.made_by or f'HVAC Network Scanner v{__version__}',
             'targets': self.targets,
             'coverage': {'stopped': self.stopped, 'passes': dict(self.passes),
                          'options': dict(self.options),
@@ -304,7 +347,7 @@ class ScanResult:
                 desc = props.get('description') or fp.get('description', '')
                 # v2.1.2: expose device's BACnet objectName (e.g. "SC-1 +
                 # SN00000000"). It's what users recognize their devices by.
-                obj_name = props.get('object_name', '')
+                obj_name = props.get('object_name', '') or dev.get('name', '')
                 writer.writerow([
                     dev.get('protocol', '?'),
                     dev.get('ip', '?'),
@@ -333,6 +376,12 @@ class ScanResult:
         points and open services. See report.py."""
         from .report import write_html
         write_html(self.to_dict(), path)
+
+    def write_findings(self, path: str) -> None:
+        """The report's findings as a table for a ticketing system or a
+        spreadsheet: CSV, or JSON when `path` ends in .json. See report.py."""
+        from .report import write_findings
+        write_findings(self.to_dict(), path)
 
     def write_points_csv(self, path: str) -> None:
         """One row per BACnet point and Modbus register — a point list.
@@ -585,40 +634,22 @@ class ScanEngine:
             self.opts = replace(self.opts, scan_bacnet=True)
 
         self._log_non_default_options()
-        passes = (('bacnet', 'BACnet', self.opts.scan_bacnet, self._scan_bacnet),
-                  ('modbus', 'Modbus', self.opts.scan_modbus, self._scan_modbus),
-                  ('p2', 'APOGEE P2', self.opts.scan_p2, self._scan_p2),
-                  ('knx', 'KNXnet/IP', self.opts.scan_knx, self._scan_knx),
-                  ('lon', 'LonWorks/IP', self.opts.scan_lon, self._scan_lon),
-                  ('gateways', 'Serial gateways', self.opts.scan_gateways,
-                   self._scan_gateways),
-                  ('services', 'Services', self.opts.scan_services, self._scan_services),
-                  ('snmp', 'SNMP', self.opts.scan_snmp, self._scan_snmp))
         status = self.result.passes
         if not self.opts.scan_mstp:
             status['mstp'] = 'off'
         try:
-            for key, label, wanted, run_pass in passes:
-                if not wanted:
-                    status[key] = 'off'
-                    continue
-                if self._stopped():
-                    status[key] = 'stopped before it ran'
-                    continue
-                began = time.monotonic()
-                try:
-                    run_pass()
-                except Exception as e:
-                    # Logged where the user sees it too: an exception here
-                    # used to empty a whole pass with nothing in the GUI.
-                    log.exception("%s scan pass failed", label)
-                    self._log(f"  [!] {label} pass failed: {clean_text(str(e))[:200]}")
-                    status[key] = 'failed'
-                    continue
-                finally:
-                    self.result.seconds[key] = time.monotonic() - began
-                if key not in status:
-                    status[key] = 'stopped partway' if self._stopped() else 'scanned'
+            for one in (('bacnet', 'BACnet', self.opts.scan_bacnet, self._scan_bacnet),
+                        ('modbus', 'Modbus', self.opts.scan_modbus, self._scan_modbus),
+                        ('p2', 'APOGEE P2', self.opts.scan_p2, self._scan_p2)):
+                self._run_pass(*one)
+            # One request per address each, on ports of their own, and each
+            # a fixed wait: side by side, four waits take the time of one.
+            self._run_side_by_side((
+                ('knx', 'KNXnet/IP', self.opts.scan_knx, self._scan_knx),
+                ('lon', 'LonWorks/IP', self.opts.scan_lon, self._scan_lon),
+                ('gateways', 'Serial gateways', self.opts.scan_gateways, self._scan_gateways),
+                ('snmp', 'SNMP', self.opts.scan_snmp, self._scan_snmp)))
+            self._run_pass('services', 'Services', self.opts.scan_services, self._scan_services)
             if self.opts.scan_mstp and 'mstp' not in status:
                 status['mstp'] = status.get('bacnet', 'not reached')
         finally:
@@ -631,6 +662,67 @@ class ScanEngine:
                 log.exception("Fingerprint pass failed")
 
         return self._finish(start)
+
+    def _run_pass(self, key: str, label: str, wanted: bool, run_pass) -> None:
+        """Run one pass and record how it ended in result.passes."""
+        status = self.result.passes
+        if not wanted:
+            status[key] = 'off'
+            return
+        if self._stopped():
+            status[key] = 'stopped before it ran'
+            return
+        began = time.monotonic()
+        try:
+            run_pass()
+        except Exception as e:
+            # Logged where the user sees it too: an exception here used to
+            # empty a whole pass with nothing in the GUI.
+            log.exception("%s scan pass failed", label)
+            self._log(f"  [!] {label} pass failed: {clean_text(str(e))[:200]}")
+            status[key] = 'failed'
+            return
+        finally:
+            self.result.seconds[key] = time.monotonic() - began
+        if key not in status:
+            status[key] = 'stopped partway' if self._stopped() else 'scanned'
+
+    def _run_side_by_side(self, passes) -> None:
+        """Run several passes at once, each on its own thread. Each pass's log
+        is held back and written whole, in the order given, so the scan log
+        reads as if they had run one after another."""
+        live = [p for p in passes if p[2] and not self._stopped()]
+        for p in passes:
+            if p not in live:
+                self._run_pass(*p)               # off, or stopped before it ran
+        if len(live) < 2:
+            for p in live:
+                self._run_pass(*p)
+            return
+        logs: dict[str, list[str]] = {}
+
+        def run(p) -> None:
+            self._tls.buffer = []
+            try:
+                self._run_pass(*p)
+            finally:
+                logs[p[0]], self._tls.buffer = self._tls.buffer, None
+
+        began = time.monotonic()
+        with ThreadPoolExecutor(max_workers=len(live), thread_name_prefix="pass") as pool:
+            list(pool.map(run, live))
+        self.result.seconds['side_by_side'] = time.monotonic() - began
+        with self._log_lock:
+            for p in live:
+                for line in logs.get(p[0], []):
+                    self._emit_log(line)
+
+    def _add_found(self, dev: dict[str, Any], count: str) -> None:
+        """File a device a pass found and hand it to the consumer."""
+        with self._result_lock:
+            self.result.devices.append(dev)
+            self.result.counts[count] += 1
+        self._emit_device(dev)
 
     def _log_non_default_options(self) -> None:
         """Say which settings differ from the defaults, at the top of the
@@ -681,11 +773,17 @@ class ScanEngine:
         s = self.result.seconds
         labels = (('bacnet', 'BACnet'), ('modbus', 'Modbus'), ('p2', 'APOGEE P2'),
                   ('knx', 'KNXnet/IP'), ('lon', 'LonWorks/IP'), ('gateways', 'Gateways'),
-                  ('services', 'Services'),
-                  ('snmp', 'SNMP'))
+                  ('snmp', 'SNMP'), ('services', 'Services'))
+        together = {'knx', 'lon', 'gateways', 'snmp'} if 'side_by_side' in s else set()
         parts = []
         for key, label in labels:
             if key not in s:
+                continue
+            if key in together:
+                if key == min(together & set(s), key=[k for k, _ in labels].index):
+                    names = [lb for k, lb in labels if k in together and k in s]
+                    parts.append(f"{', '.join(names)} side by side "
+                                 f"{_duration(s['side_by_side'])}")
                 continue
             text = f"{label} {_duration(s[key])}"
             if key == 'bacnet':
@@ -1294,7 +1392,13 @@ class ScanEngine:
         def run_group(group: list[dict[str, Any]]) -> None:
             for dev in group:
                 if self._stopped():
-                    return
+                    # Found but not read: kept with what its I-Am said. Until
+                    # 2.17 Stop dropped every device not yet deep-scanned,
+                    # though discovery had found it.
+                    if self.opts.deep_scan:
+                        dev['cut_short'] = "the scan was stopped before it was read"
+                    finish(dev)
+                    continue
                 if self.opts.deep_scan:
                     with self._result_lock:
                         busy[dev['ip']] = time.monotonic()
@@ -1676,7 +1780,8 @@ class ScanEngine:
     def _interleave_indices(self, client, ip: str, instance: int,
                             total_count: int, cap: int,
                             dnet=None, dadr=None,
-                            max_apdu=None) -> list[int]:
+                            max_apdu=None,
+                            mapped: Optional[dict] = None) -> list[int]:
         """When a device has more objects than our cap, return a sample of
         array indices spread across object types rather than the first `cap`.
 
@@ -1701,7 +1806,9 @@ class ScanEngine:
           sample 250 points. At a 50 ms rate limit that is four and a half
           minutes for what is advertised as a rapid site-recon mode.
 
-        Returns the chosen indices (1-based).
+        Returns the chosen indices (1-based). When the full layout was read,
+        `mapped` (if given) receives it, {index: (type, instance)}, so the
+        caller need not read the chosen entries a second time.
         """
         from collections import defaultdict
 
@@ -1720,6 +1827,8 @@ class ScanEngine:
         )
         if not full_map:
             return []
+        if mapped is not None:
+            mapped.update(full_map)
 
         # Bucket by type, preserving array-index order within each type.
         #
@@ -1890,6 +1999,22 @@ class ScanEngine:
         else:
             self._log("    No device properties returned (ReadProperty may be failing)")
 
+        # How it is doing: status, database revision, serial number, clock,
+        # last restart. Read at every depth; a device that answers none of it
+        # loses nothing else.
+        if props and not self._device_stopped():
+            read_at = datetime.now()
+            try:
+                raw = client.read_device_status(ip, instance, prefer_multiple=self.opts.use_rpm,
+                                                dnet=dnet, dadr=dadr)
+            except Exception as e:
+                log.debug("read_device_status %s failed: %s", ip, e)
+                raw = {}
+            status = device_status(raw, read_at)
+            if status:
+                props.update(status)
+                self._log("    Status: " + status_summary(status))
+
         if self.opts.scan_depth == "devices":
             # Identity only: no object list, points, trend logs or schedules.
             dev['properties'] = props
@@ -1959,6 +2084,7 @@ class ScanEngine:
                 'depth_note': depth_note,
             }
 
+            mapped: dict[int, Any] = {}
             if total_count > profile.object_cap:
                 self._log(
                     f"    [!] Device has {total_count} objects; "
@@ -1968,18 +2094,22 @@ class ScanEngine:
                 indices = self._interleave_indices(
                     client, ip, instance, total_count, profile.object_cap,
                     dnet=dnet, dadr=dadr, max_apdu=dev.get('max_apdu'),
+                    mapped=mapped,
                 )
             else:
                 indices = range(1, total_count + 1)
 
             try:
-                obj_list = client.read_object_list_entries(
-                    ip, instance, indices,
-                    dnet=dnet, dadr=dadr,
-                    stop_fn=self._device_stopped,
-                    max_apdu=dev.get('max_apdu'),
-                    prefer_multiple=self.opts.use_rpm,
-                )
+                # The sample was chosen from the whole layout, already read:
+                # its entries are known (until 2.17 they were read again).
+                obj_list = ([mapped[i] for i in indices if i in mapped] if mapped else
+                            client.read_object_list_entries(
+                                ip, instance, indices,
+                                dnet=dnet, dadr=dadr,
+                                stop_fn=self._device_stopped,
+                                max_apdu=dev.get('max_apdu'),
+                                prefer_multiple=self.opts.use_rpm,
+                            ))
                 self._log(f"    Object list has {total_count} entries; "
                           f"read {len(obj_list)}.")
             except Exception as e:
@@ -2070,6 +2200,7 @@ class ScanEngine:
                 point['present_value'] = _safe_str(states[pv - 1]) or str(pv)
                 point['state_number'] = pv
             objects.append(point)
+        self._explain_faults(client, dev, objects)
         self._add_points(len(objects))
 
         # The points are in dev['objects'] only. Until 2.16 they were also in
@@ -2099,6 +2230,33 @@ class ScanEngine:
                     log.debug("metadata read %s failed: %s", ip, e)
                     meta = []
                 self._apply_metadata(dev, meta)
+
+    def _explain_faults(self, client: BACnetClient, dev: dict[str, Any],
+                        objects: list[dict[str, Any]]) -> None:
+        """Why each faulted point is in fault: its `reliability` (no sensor,
+        open loop, over range...), read for those points only and added to
+        their status: "fault (no sensor)". A fault flag alone said nothing
+        about whether a point is broken or just unused."""
+        faulted = [o for o in objects if 'fault' in o.get('status', '')]
+        if not faulted or self._device_stopped():
+            return
+        try:
+            got = client.read_points_batched(
+                dev['ip'], dev['instance'],
+                [(o['type'], o['instance'], ['reliability']) for o in faulted],
+                prefer_multiple=self.opts.use_rpm,
+                dnet=dev.get('source_network'), dadr=dev.get('source_address'),
+                stop_fn=self._device_stopped, max_apdu=dev.get('max_apdu'))
+        except Exception as e:
+            log.debug("reliability read %s failed: %s", dev.get('ip'), e)
+            return
+        why = {(str(t), i): p.get('reliability') for t, i, p in got}
+        for o in faulted:
+            r = why.get((o['type'], o['instance']))
+            if isinstance(r, int) and not isinstance(r, bool) and r:   # 0: no fault detected
+                o['reliability'] = BACNET_RELIABILITY.get(r, f"reliability {r}")
+                o['status'] = o['status'].replace(
+                    'fault', f"fault ({o['reliability'].replace('-', ' ')})", 1)
 
     def _apply_metadata(self, dev: dict[str, Any],
                         meta: "list[tuple[str, int, dict[str, Any]]]") -> None:
@@ -2274,15 +2432,15 @@ class ScanEngine:
         self._log("\n" + "=" * 65)
         self._log(self._title("KNXNET/IP DISCOVERY"))
         self._log("=" * 65)
-        scanner = KNXScanner(callback=self.callback, timeout=min(self.opts.timeout, 2.0))
+        # self._log: held back with the rest of this pass's lines (see
+        # _run_side_by_side).
+        scanner = KNXScanner(callback=self._log, timeout=min(self.opts.timeout, 2.0))
         for dev in scanner.scan_network(
                 self._all_targets(), stop_event=self.stop_event,
                 progress=lambda done, total: self._progress("KNXnet/IP", done, total)):
             if self._stopped():
                 break
-            self.result.devices.append(dev)
-            self.result.counts['knx'] += 1
-            self._emit_device(dev)
+            self._add_found(dev, 'knx')
 
     # -- LonWorks/IP -----------------------------------------------------
 
@@ -2290,15 +2448,15 @@ class ScanEngine:
         self._log("\n" + "=" * 65)
         self._log(self._title("LONWORKS/IP (IP-852) DISCOVERY"))
         self._log("=" * 65)
-        scanner = LonWorksScanner(callback=self.callback, timeout=min(self.opts.timeout, 2.0))
+        # self._log: held back with the rest of this pass's lines (see
+        # _run_side_by_side).
+        scanner = LonWorksScanner(callback=self._log, timeout=min(self.opts.timeout, 2.0))
         for dev in scanner.scan_network(
                 self._all_targets(), stop_event=self.stop_event,
                 progress=lambda done, total: self._progress("LonWorks/IP", done, total)):
             if self._stopped():
                 break
-            self.result.devices.append(dev)
-            self.result.counts['lon'] += 1
-            self._emit_device(dev)
+            self._add_found(dev, 'lon')
 
     # -- Serial gateways -------------------------------------------------
 
@@ -2306,15 +2464,15 @@ class ScanEngine:
         self._log("\n" + "=" * 65)
         self._log(self._title("SERIAL GATEWAY DISCOVERY"))
         self._log("=" * 65)
-        scanner = MoxaScanner(callback=self.callback, timeout=min(self.opts.timeout, 2.0))
+        # self._log: held back with the rest of this pass's lines (see
+        # _run_side_by_side).
+        scanner = MoxaScanner(callback=self._log, timeout=min(self.opts.timeout, 2.0))
         for dev in scanner.scan_network(
                 self._all_targets(), stop_event=self.stop_event,
                 progress=lambda done, total: self._progress("Serial gateways", done, total)):
             if self._stopped():
                 break
-            self.result.devices.append(dev)
-            self.result.counts['gateways'] += 1
-            self._emit_device(dev)
+            self._add_found(dev, 'gateways')
 
     # -- APOGEE P2 ------------------------------------------------------
 
@@ -2406,8 +2564,7 @@ class ScanEngine:
         self._log(self._title("SNMP DISCOVERY"))
         self._log("=" * 65)
 
-        scanner = SNMPScanner(callback=self.callback,
-                              timeout=min(self.opts.timeout, 2.0))
+        scanner = SNMPScanner(callback=self._log, timeout=min(self.opts.timeout, 2.0))
         targets = self._all_targets()
         self._log(f"\nSNMP scan: {targets}")
         snmp_devs = scanner.scan_network(
@@ -2428,9 +2585,7 @@ class ScanEngine:
                 if re.search(pattern, descr):
                     dev['vendor'] = vendor
                     break
-            self.result.devices.append(dev)
-            self.result.counts['snmp'] += 1
-            self._emit_device(dev)
+            self._add_found(dev, 'snmp')
 
     # -- final pass -----------------------------------------------------
 
@@ -2530,6 +2685,65 @@ def _date_range(period: Any) -> str:
     if end:
         return f"until {end}"
     return 'always'
+
+
+def _bacnet_datetime(date: Any, tod: Any) -> Optional[datetime]:
+    """A BACnet Date and Time, as the codec gives them ("2026-12-16",
+    "13:24:20.15"), as a datetime; None with any field unspecified."""
+    try:
+        y, m, d = (int(x) for x in str(date).split('-'))
+        parts = str(tod).split(':')
+        h, mi = int(parts[0]), int(parts[1])
+        s = float(parts[2]) if len(parts) > 2 else 0.0
+        return datetime(y, m, d, h, mi, int(s))
+    except (ValueError, IndexError, TypeError):
+        return None
+
+
+def device_status(raw: dict[str, Any], read_at: datetime) -> dict[str, Any]:
+    """The answers of BACnetClient.read_device_status as device properties:
+    system_status, database_revision, serial_number, last_restart_reason,
+    and the device clock (local_time, clock_offset_s: how far it is from
+    this PC's clock, positive when fast; utc_offset_min; dst)."""
+    out: dict[str, Any] = {}
+
+    def uint(v: Any) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+    if uint(raw.get('systemStatus')):
+        out['system_status'] = BACNET_DEVICE_STATUS.get(raw['systemStatus'],
+                                                        f"status {raw['systemStatus']}")
+    if uint(raw.get('databaseRevision')) and raw['databaseRevision'] < 1 << 32:
+        out['database_revision'] = raw['databaseRevision']
+    serial = raw.get('serialNumber')
+    if isinstance(serial, str) and serial.strip():
+        out['serial_number'] = clean_text(serial).strip()[:64]
+    if uint(raw.get('lastRestartReason')):
+        out['last_restart_reason'] = BACNET_RESTART_REASONS.get(
+            raw['lastRestartReason'], f"reason {raw['lastRestartReason']}")
+    clock = _bacnet_datetime(raw.get('localDate'), raw.get('localTime'))
+    if clock is not None:
+        out['local_time'] = clock.isoformat(sep=' ', timespec='seconds')
+        out['clock_offset_s'] = round((clock - read_at).total_seconds())
+    utc = raw.get('utcOffset')
+    if isinstance(utc, int) and not isinstance(utc, bool) and -1440 <= utc <= 1440:
+        out['utc_offset_min'] = utc
+    if isinstance(raw.get('daylightSavingsStatus'), bool):
+        out['dst'] = raw['daylightSavingsStatus']
+    return out
+
+
+def status_summary(status: dict[str, Any]) -> str:
+    """One line for the scan log and the window."""
+    from .report import clock_difference
+    bits = [status.get('system_status', '')]
+    if 'database_revision' in status:
+        bits.append(f"database revision {status['database_revision']}")
+    if 'clock_offset_s' in status:
+        bits.append(f"clock {status['local_time']} ({clock_difference(status['clock_offset_s'])})")
+    if status.get('last_restart_reason'):
+        bits.append(f"last restart: {status['last_restart_reason']}")
+    return ", ".join(b for b in bits if b)
 
 
 def _format_mac(mac: Any, network_type: Any) -> str:
@@ -2706,8 +2920,11 @@ def write_json_atomic(path: str, data: Any) -> None:
     import os
     tmp = f"{path}.tmp-{os.getpid()}"
     try:
+        # One json.dumps then one write: json.dump streams through the
+        # pure-Python encoder piece by piece, and took eight times as long.
+        text = json.dumps(data, indent=2, default=_str)
         with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2, default=_str)
+            f.write(text)
         os.replace(tmp, path)
     except OSError as e:
         # Name the file that was asked for, not the temporary one beside it

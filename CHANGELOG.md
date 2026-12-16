@@ -5,6 +5,94 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+From a full review of 2.16.0 (2026-12-16): what the scanner reports is
+checked against what devices say, scans are faster, and more of what each
+device knows about itself is read.
+
+### Added
+
+- **Findings in the window**: a Findings tab lists what the survey report
+  lists first, one row per item, worst first; double-click a row for why it
+  matters. **Export > Findings (CSV)** and `--findings PATH` (CSV, or JSON
+  when the path ends in `.json`) write them for a ticketing system or a
+  spreadsheet.
+- **Open a saved scan**: **Open…** shows a JSON export in the window as if it
+  had just run (tables, findings, exports, Compare), and `--compare OLD NEW`
+  compares two saved scans without scanning, with `--diff-output` and
+  `--fail-on-change` as for `--baseline`.
+- **How each controller is doing**: its system status, database revision,
+  serial number, last restart reason and clock, read in one request at
+  every depth and shown in the device details and the scan log. The report
+  lists devices not in normal operation and controller clocks more than five
+  minutes from this computer's, and the baseline comparison reports a
+  changed database revision (the program or database was changed).
+- **Why a point is in fault**: a faulted point's reliability is read and
+  shown with it, "fault (no sensor)", "fault (open loop)", so an unused input
+  can be told from a broken one.
+- **Duplicates**: the report lists device instance numbers that more than one
+  device answers to, and MS/TP addresses used by two devices on one trunk.
+- **More from each device's own answers**: Modbus devices that offer them
+  give their product and model names (the "regular" identification objects);
+  SNMP reads the whole system group (name, location, contact, object ID,
+  uptime) in the one request; the web probe follows a redirect on the same
+  host to the login page that names the product, and notes a login prompt's
+  realm; EtherNet/IP devices give their product name, vendor ID, device
+  type, revision and serial number.
+- **1,738 BACnet vendors**, from ASHRAE's registry as of 2026-12-16 (the
+  table stopped at 593, so newer makers showed as "Vendor #1234");
+  `tools/update_vendor_ids.py` refreshes it.
+- BACnet object types 63 (Color) and 64 (Color Temperature).
+
+### Faster
+
+- **Closed ports are known at once on Windows**, which retries a refused
+  connection for two seconds: the simulated site's Services pass took 15 s
+  and takes 1.2 s. With the rest of these, its whole scan takes 14 s
+  instead of 36 s.
+- **KNXnet/IP, LonWorks/IP, serial gateways and SNMP run side by side**: one
+  request each and a fixed wait, so four waits take the time of one. Their
+  log lines still come one pass after another.
+- **Discovery stops waiting once answers stop**: the unicast probe and the
+  BBMD table reads end 1.5 s after the last answer instead of waiting out the
+  full timeout, the second ask of silent addresses waits four times as long
+  as the slowest answer (3 s at least), and the devices found are described
+  in one round instead of one after another.
+- A device sampled from its whole object layout no longer has the chosen
+  objects read twice, and the JSON export is written in one go (a 31,000-point
+  scan: 0.5 s to 0.16 s).
+
+### Fixed
+
+- **A device's reported model now decides what it is.** The guesses for
+  devices that don't say (instance numbering, APDU size, open ports) ran
+  first and only the model was replaced afterwards, so their type,
+  description and factory login stayed: a Trane controller with a 1,024-byte
+  APDU was a "Supervisory Controller" with the Tracer SC password whatever
+  it reported, and a Siemens device numbered like 2000 (an APOGEE PXC field
+  panel or a DXR2) got the Desigo PXC one.
+- **Devices behind a router no longer get the router's web page and
+  login.** An MS/TP controller's address is its router's, so the report
+  listed each one as a default login reachable on the router's web page.
+- **Labels that were guesses**: port 9100 was "Building Ctrl" (it is raw
+  printing, so every printer was listed as building control), 9090
+  "WebCTRL", 10001 "Metasys/JCI" (the Lantronix serial tunnel default) and
+  11001 "Metasys ADX" (Metasys N1); an open port 102 was a "Siemens S7
+  Controller" whether or not anything answered; "Siemens" in an SNMP
+  description made a "Siemens Desigo Controller"; a Nucleus FTP banner made
+  a "Desigo PXC" (other makers use that OS too, so it is now "likely").
+- **Names the window left out**: Modbus devices' model, and the names KNX
+  and LonWorks/IP devices report, now show in the Devices table and the CSV.
+- **Stop kept no devices that were waiting to be read**: discovery had found
+  them, and they are now listed with what their I-Am said.
+- **The baseline comparison compares like with like**: object counts from
+  scans at different depths, or from a device cut short by the time limit,
+  are no longer reported as changes, and devices of a protocol the baseline
+  did not scan are "not compared" rather than new.
+- The decoder reads text in a double-byte code page (IBM/Microsoft DBCS)
+  without two stray characters, calendar dates for odd and even months and
+  the last day of the month as such, and a value holding a construct with
+  its own closing tag 3 to its end.
+
 ### Advisory list
 
 These reach installed copies with the next signed advisory list, without an

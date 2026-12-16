@@ -20,6 +20,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 from . import __version__
 from .certs import parse_der_certificate
@@ -93,6 +94,61 @@ def parse_fox_hello(text: str) -> dict[str, str]:
             continue                       # large and not identifying
         out[key.strip()] = value[:200]
     return out
+
+
+def _same_place(location: str, ip: str, port: int, use_ssl: bool) -> Optional[str]:
+    """The path a redirect points to when it stays on this host, port and
+    scheme (a relative one always does), else None: the scan goes nowhere
+    the targets did not name."""
+    if not location:
+        return None
+    try:
+        parts = urlsplit(location)
+        scheme = parts.scheme.lower()
+        if parts.netloc:
+            want = 'https' if use_ssl else 'http'
+            default = 443 if want == 'https' else 80
+            if (scheme != want or parts.hostname != ip
+                    or (parts.port or default) != port):
+                return None
+        elif scheme:
+            return None
+    except ValueError:
+        return None
+    path = parts.path if parts.path.startswith('/') else '/' + parts.path
+    return path + (f"?{parts.query}" if parts.query else '')
+
+
+# CIP device profiles (ODVA), the common ones; others are shown by number.
+_CIP_DEVICE_TYPES = {0x00: "generic device", 0x02: "AC drive", 0x0C: "communications adapter",
+                     0x0E: "programmable logic controller", 0x2B: "generic device"}
+
+
+def parse_cip_identity(resp: bytes) -> Optional[dict[str, Any]]:
+    """The Identity item of a List Identity reply, or None.
+
+    After the 24-byte encapsulation header: item count, then the item (type
+    0x0C, length), encapsulation version, a 16-byte socket address, and the
+    Identity object's vendor ID, device type, product code, revision (major,
+    minor), status, serial number, product name (length-prefixed), state.
+    """
+    if len(resp) < 63 or struct.unpack('<H', resp[0:2])[0] != 0x0063:
+        return None
+    count, item_type, item_len = struct.unpack('<HHH', resp[24:30])
+    if count < 1 or item_type != 0x0C or item_len < 33:
+        return None
+    vendor, dtype, code, major, minor, _status, serial = struct.unpack(
+        '<HHHBBHI', resp[48:62])
+    n = resp[62]
+    name = resp[63:63 + n].decode('ascii', errors='replace') if 63 + n <= len(resp) else ''
+    return {
+        'vendor_id': vendor,
+        'device_type': _CIP_DEVICE_TYPES.get(dtype, f"device type {dtype}"),
+        'product_code': code,
+        'revision': f"{major}.{minor:03d}",
+        'serial': f"{serial:08X}",
+        'product_name': clean_text(name).strip(),
+    }
 
 
 def _client_cert_demanded(err: ssl.SSLError) -> bool:
@@ -245,7 +301,7 @@ class HVACServiceScanner:
 
         # Regex-match fingerprints over combined text
         all_text = ' '.join(str(info.get(k, '')) for k in
-                            ('banner', 'title', 'server', 'product',
+                            ('banner', 'title', 'server', 'product', 'auth_realm',
                              'tls_summary')).lower()
         for pattern, vendor in HTTP_FINGERPRINTS:
             if re.search(pattern, all_text):
@@ -271,6 +327,24 @@ class HVACServiceScanner:
             with _time_limit(lambda: getattr(conn, 'sock', None)):
                 conn.request("GET", "/", headers={"User-Agent": f"HVAC-Scanner/{__version__}"})
                 self._read_http(conn, ip, port, use_ssl, info, cert_out := [])
+                # Many controllers answer "/" with a redirect to their login
+                # page, which is what names them: follow one, on this host
+                # and port only.
+                path = _same_place(info.pop('_location', ''), ip, port, use_ssl)
+                if path and not info['title']:
+                    conn.close()
+                    conn = (http.client.HTTPSConnection(ip, port, timeout=self.timeout,
+                                                        context=_tls_context())
+                            if use_ssl else http.client.HTTPConnection(ip, port,
+                                                                       timeout=self.timeout))
+                    conn.request("GET", path,
+                                 headers={"User-Agent": f"HVAC-Scanner/{__version__}"})
+                    page: dict[str, Any] = {'server': '', 'title': '', 'banner': ''}
+                    self._read_http(conn, ip, port, use_ssl, page, [])
+                    info['redirect'] = path
+                    info['title'] = page['title']
+                    if page.get('auth_realm') and not info.get('auth_realm'):
+                        info['auth_realm'] = page['auth_realm']
             cert = cert_out[0] if cert_out else None
         except ssl.SSLError as e:
             log.debug("HTTP probe %s:%d: %s", ip, port, e)
@@ -286,6 +360,7 @@ class HVACServiceScanner:
                 except Exception:
                     pass
 
+        info.pop('_location', None)
         if cert is not None:
             info['tls'] = cert.to_dict()
             info['tls_summary'] = cert.summary()
@@ -319,11 +394,20 @@ class HVACServiceScanner:
         resp = conn.getresponse()
         info['server'] = resp.getheader('Server', '')
         info['banner'] = f"HTTP/{resp.status} {resp.reason} | Server: {info['server']}"
-        body = resp.read(4096).decode('utf-8', errors='replace')
+        if 300 <= resp.status < 400:
+            info['_location'] = resp.getheader('Location', '') or ''
+        # A login prompt's realm often names the product ("WebCTRL", "NPort").
+        realm = re.search(r'realm\s*=\s*"([^"]*)"', resp.getheader('WWW-Authenticate', '') or '',
+                          re.IGNORECASE)
+        if realm and realm.group(1).strip():
+            info['auth_realm'] = realm.group(1).strip()[:120]
+        body = resp.read(8192).decode('utf-8', errors='replace')
 
         title_match = re.search(r'<title[^>]*>([^<]+)</title>', body, re.IGNORECASE)
         if title_match:
             info['title'] = title_match.group(1).strip()
+        if not info['title'] and info.get('auth_realm'):
+            info['title'] = f"[Login: {info['auth_realm']}]"
         if not info['title']:
             login_match = re.search(
                 r'(login|sign.?in|webctrl|niagara|metasys|desigo)',
@@ -518,7 +602,10 @@ class HVACServiceScanner:
         return info
 
     def _probe_s7(self, ip: str, port: int) -> dict:
-        info: dict[str, Any] = {'vendor': 'Siemens', 'product': 'S7 Controller'}
+        """ISO-on-TCP (port 102): a COTP connection request to the TSAP an S7
+        engineering tool uses. Only a Connection Confirm says anything; until
+        2.17 the open port alone made the service a "Siemens S7 Controller"."""
+        info: dict[str, Any] = {}
         cotp_cr = bytes([0x03, 0x00, 0x00, 0x16, 0x11, 0xE0, 0x00, 0x00,
                          0x00, 0x01, 0x00, 0xC0, 0x01, 0x0A, 0xC1, 0x02,
                          0x01, 0x00, 0xC2, 0x02, 0x01, 0x02])
@@ -528,13 +615,22 @@ class HVACServiceScanner:
                 sock.connect((ip, port))
                 sock.sendall(cotp_cr)
                 resp = sock.recv(1024)
-            if resp and len(resp) >= 4 and resp[0] == 0x03:
-                info['banner'] = f"S7 ISO-TSAP response ({len(resp)} bytes)"
         except OSError as e:
             log.debug("S7 probe %s:%d: %s", ip, port, e)
+            return info
+        # TPKT (03 00 len len), then COTP: its length, then the PDU type.
+        if len(resp) >= 6 and resp[0] == 0x03:
+            if resp[5] == 0xD0:                      # Connection Confirm
+                info.update({'vendor': 'Siemens', 'product': 'Likely Siemens S7 PLC',
+                             'banner': "COTP connection confirmed to the S7 programming TSAP"})
+            elif resp[5] == 0x80:                    # Disconnect Request
+                info['banner'] = "ISO-on-TCP: COTP connection refused"
         return info
 
     def _probe_ethernet_ip(self, ip: str, port: int) -> dict:
+        """CIP List Identity: the device's own vendor ID, device type, product
+        code, revision, serial number and product name (ODVA EtherNet/IP,
+        CIP Identity object). Read-only and session-less."""
         info: dict[str, Any] = {'product': 'EtherNet/IP Device'}
         # EtherNet/IP encapsulation header (ODVA spec, 24 bytes):
         #   command uint16 | length uint16 | session uint32 | status uint32
@@ -553,15 +649,18 @@ class HVACServiceScanner:
                 sock.connect((ip, port))
                 sock.sendall(list_id)
                 resp = sock.recv(4096)
-            if resp and len(resp) >= 26:
-                cmd = struct.unpack('<H', resp[0:2])[0]
-                if cmd == 0x0063:
-                    info['banner'] = f"CIP List Identity ({len(resp)} bytes)"
-                    ascii_parts = re.findall(rb'[\x20-\x7E]{4,}', resp)
-                    if ascii_parts:
-                        info['product'] = ascii_parts[0].decode('ascii', errors='replace')[:64]
         except OSError as e:
             log.debug("CIP probe %s:%d: %s", ip, port, e)
+            return info
+        ident = parse_cip_identity(resp)
+        if ident:
+            info['cip'] = ident
+            if ident.get('product_name'):
+                info['product'] = ident['product_name']
+            info['version'] = ident['revision']
+            info['banner'] = (f"CIP identity: vendor {ident['vendor_id']}, "
+                              f"{ident['device_type']}, product code {ident['product_code']}, "
+                              f"serial {ident['serial']}")
         return info
 
     def _tcp_banner(self, ip: str, port: int) -> str:

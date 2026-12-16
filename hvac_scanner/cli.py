@@ -259,6 +259,10 @@ def _build_parser() -> argparse.ArgumentParser:
     o.add_argument("--update-advisories", action="store_true",
                    help="Download the latest signed advisory list first (the GUI "
                         "does this daily). On its own, just that.")
+    o.add_argument("--findings", metavar="PATH",
+                   help="Write the report's findings for a ticketing system or a "
+                        "spreadsheet: one row per item (Severity, Finding, Item, "
+                        "Details) as CSV, or JSON when PATH ends in .json.")
     o.add_argument("--points-csv", metavar="PATH",
                    help="Write the point list: one row per BACnet point and "
                         "Modbus register.")
@@ -272,6 +276,9 @@ def _build_parser() -> argparse.ArgumentParser:
                         "report what changed: devices that appeared or stopped "
                         "responding, and changes to model, firmware, address "
                         "or object count.")
+    b.add_argument("--compare", nargs=2, metavar=("OLD", "NEW"),
+                   help="Compare two saved scans (JSON exports) without scanning. "
+                        "Takes --diff-output and --fail-on-change like --baseline.")
     b.add_argument("--save-baseline", metavar="PATH",
                    help="Write this scan's JSON to PATH for a later --baseline "
                         "comparison. Written even when --baseline reports "
@@ -413,6 +420,33 @@ def _handle_baseline(args, result, baseline=None) -> bool:
     return changed
 
 
+def _compare_files(args) -> int:
+    """--compare OLD NEW: the baseline comparison of two saved scans."""
+    from . import diff as diffmod
+    scans = []
+    for path in args.compare:
+        try:
+            scans.append(diffmod.load_scan(path))
+        except (OSError, ValueError) as e:
+            print(f"ERROR: could not read {path}: {e}", file=sys.stderr)
+            return 1
+    d = diffmod.diff_scans(scans[0], scans[1])
+    try:
+        if args.diff_output:
+            if args.diff_output.lower().endswith('.json'):
+                diffmod.write_json(d, args.diff_output)
+            else:
+                diffmod.write_text(d, args.diff_output)
+            if not args.quiet:
+                print(f"Wrote comparison: {args.diff_output}", file=sys.stderr)
+        else:
+            print(diffmod.format_text(d))
+    except OSError as e:
+        print(f"ERROR: could not write {args.diff_output}: {e}", file=sys.stderr)
+        return 3
+    return 4 if d.has_changes and args.fail_on_change else 0
+
+
 def _utf8_streams() -> None:
     """Never let an encoding error kill a scan's output.
 
@@ -464,6 +498,12 @@ def main(argv: list[str] | None = None) -> int:
         for name, prof in sorted(saved.items(), key=lambda kv: kv[0].lower()):
             print(f"{name}\t{prof.get('targets', '')}")
         return 0
+
+    if args.compare:
+        if args.networks or args.networks_flag or args.profile:
+            parser.error("--compare compares two saved scans and scans nothing; "
+                         "leave out the targets")
+        return _compare_files(args)
 
     profile_kw: dict = {}
     if args.profile:
@@ -618,6 +658,7 @@ def main(argv: list[str] | None = None) -> int:
                                 (args.csv, result.write_csv, "CSV"),
                                 (args.html, result.write_html, "HTML report"),
                                 (args.points_csv, result.write_points_csv, "point list"),
+                                (args.findings, result.write_findings, "findings"),
                                 (args.export_classification,
                                  result.write_classification_report, "classification report")):
         if not path:

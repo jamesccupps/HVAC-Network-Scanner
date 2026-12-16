@@ -568,6 +568,7 @@ def test_devices_are_named_for_what_their_model_says(vendor_id, vendor, model, f
 # -- faster scans and a log that says where the time went ----------------------
 
 def test_devices_only_depth_reads_identity_and_nothing_else():
+    """Identity and, since 2.17, status and clock: no objects or points."""
     from hvac_scanner.engine import ScanEngine, ScanOptions
 
     class Client:
@@ -576,6 +577,10 @@ def test_devices_only_depth_reads_identity_and_nothing_else():
         def read_device_info(self, ip, instance, **kw):
             Client.asked.append('info')
             return {'object_name': 'RM101', 'model_name': 'DXR2.E12P-1'}
+
+        def read_device_status(self, ip, instance, **kw):
+            Client.asked.append('status')
+            return {'systemStatus': 0}
 
         def __getattr__(self, name):            # anything else is a failure
             def nope(*a, **kw):
@@ -587,8 +592,9 @@ def test_devices_only_depth_reads_identity_and_nothing_else():
                      callback=lambda m: None)
     dev = {'ip': '10.0.0.5', 'instance': 5, 'protocol': 'BACnet/IP'}
     eng._deep_read_device(Client(), dev)
-    assert Client.asked == ['info']
+    assert Client.asked == ['info', 'status']
     assert dev['properties']['model_name'] == 'DXR2.E12P-1'
+    assert dev['properties']['system_status'] == 'operational'
     assert not dev.get('objects')
 
 
@@ -665,7 +671,7 @@ def test_unicast_discovery_asks_silent_addresses_twice():
     c._sock = object()
     calls = []
 
-    def request_many(reqs, parser=None, stop_fn=None):
+    def request_many(reqs, parser=None, stop_fn=None, **_kw):
         ips = [ip for ip, _pkt, _inv in reqs]
         calls.append(ips)
         out = {'10.0.1.65': ('Device', 107025)}
@@ -674,7 +680,8 @@ def test_unicast_discovery_asks_silent_addresses_twice():
         return {ip: v for ip, v in out.items() if ip in ips}
 
     c._request_many = request_many
-    c._describe_found = lambda ip, inst, dnet=None: {'ip': ip, 'instance': inst}
+    c._describe_many = lambda found, stop_fn=None: [{'ip': ip, 'instance': i}
+                                                    for ip, i in found.items()]
     found = c.discover_unicast(['10.0.1.65', '10.0.1.81', '10.0.1.90'])
     assert sorted(d['instance'] for d in found) == [107001, 107025]
     assert calls[1] == ['10.0.1.81', '10.0.1.90']
@@ -684,6 +691,6 @@ def test_unicast_discovery_does_not_ask_again_when_nothing_answered():
     c = bacnet.BACnetClient(timeout=0.2)
     c._sock = object()
     calls = []
-    c._request_many = lambda reqs, parser=None, stop_fn=None: calls.append(reqs) or {}
+    c._request_many = lambda reqs, parser=None, stop_fn=None, **_kw: calls.append(reqs) or {}
     assert c.discover_unicast(['10.0.9.1', '10.0.9.2']) == []
     assert len(calls) == 1

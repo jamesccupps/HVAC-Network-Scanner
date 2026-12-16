@@ -3,7 +3,7 @@
     python tools/sim_site.py &          # the simulated site
     python tools/gui_demo.py out.png    # scan it in the GUI, save a screenshot
 
-    tools/gui_demo.py out.png [devices|points|meta|modbus|services]
+    tools/gui_demo.py out.png [devices|findings|points|meta|modbus|services]
         [--advanced] [--filter=TEXT] [--select=TEXT] [--targets=SPEC]
         [--site=NAME] [--probe] [--geometry=WxH+X+Y] [--dpi=96]
         [--sort=COLUMN | --sort=-COLUMN]
@@ -113,7 +113,7 @@ def main(argv: list[str]) -> int:
         print("scan did not finish", file=sys.stderr)
         return 1
 
-    tabs = {"devices": 0, "points": 1, "meta": 2, "modbus": 3, "services": 4}
+    tabs = {"devices": 0, "findings": 1, "points": 2, "meta": 3, "modbus": 4, "services": 5}
     app.notebook.select(tabs.get(tab, 0))
     if _opt(argv, "filter"):
         app.filter_var.set(_opt(argv, "filter"))

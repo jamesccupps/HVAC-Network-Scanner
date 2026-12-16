@@ -103,6 +103,22 @@ def week_summary(weekly: Optional[dict[str, str]]) -> str:
     return "; ".join(f"{a if a == b else f'{a}–{b}'} {t}" for a, b, t in runs)
 
 
+# A controller clock further than this from the scanning PC's is reported.
+CLOCK_TOLERANCE_S = 300
+
+
+def clock_difference(seconds: Any) -> str:
+    """'4 min fast', '1 h 2 min slow', 'matches this PC' (within a minute)."""
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+        return ''
+    s = abs(int(seconds))
+    if s < 60:
+        return "matches this PC"
+    h, m = divmod(s // 60, 60)
+    amount = f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min"
+    return f"{amount} {'fast' if seconds > 0 else 'slow'}"
+
+
 def trend_stopped_full(trend: dict[str, Any]) -> bool:
     """A trend log that has filled its buffer and is set to stop when full:
     it is recording nothing, whatever its enable says."""
@@ -596,6 +612,67 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
             "and compare." + as_of,
             ["Address", "Model", "Reports", "Advisories"], rows))
 
+    # Devices that say they are not running normally
+    rows = [[d.get('ip'), _label(d), (d.get('properties') or {}).get('system_status', '')]
+            for d in primary
+            if (d.get('properties') or {}).get('system_status') not in
+            (None, '', 'operational', 'operational-read-only')]
+    if rows:
+        out.append(Finding(
+            "medium", "Devices not in normal operation",
+            "These devices report a system status other than operational: "
+            "download-required means it has no valid program or database, "
+            "non-operational that it is not controlling, and a download or backup "
+            "in progress that someone is working on it now.",
+            ["Address", "Device", "Status"], rows))
+
+    # One device instance, or one MS/TP address, claimed twice
+    from .diff import duplicate_instances
+    rows = [[f"device {inst}", ", ".join(where)]
+            for inst, where in sorted(duplicate_instances(devices).items(),
+                                      key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)]
+    if rows:
+        out.append(Finding(
+            "medium", "Device instance numbers used more than once",
+            "A device instance number must be unique on a BACnet internetwork. With two "
+            "devices answering to one, a supervisor reads, writes and routes alarms to "
+            "whichever answers first. Unless these are separate BACnet networks scanned "
+            "together, renumber one of them.",
+            ["Instance", "Answers at"], rows))
+    macs: dict[tuple, list] = {}
+    for d in devices:
+        if d.get('protocol') == 'BACnet/MSTP' and d.get('source_address') not in (None, ''):
+            macs.setdefault((d.get('ip'), d.get('source_network'), str(d['source_address'])),
+                            []).append(d)
+    rows = [[f"{ip} network {net}", mac, ", ".join(str(x.get('instance')) for x in ds)]
+            for (ip, net, mac), ds in macs.items()
+            if len({x.get('instance') for x in ds}) > 1]
+    if rows:
+        out.append(Finding(
+            "medium", "MS/TP addresses used by more than one device",
+            "Two devices on one MS/TP trunk with the same MAC address corrupt each "
+            "other's frames: the trunk drops messages and devices go offline at random.",
+            ["Trunk", "MAC", "Devices"], rows))
+
+    # Controller clocks: schedules, trend logs and alarms all run on them
+    clocks = [(d, (d.get('properties') or {}).get('clock_offset_s')) for d in primary]
+    clocks = [(d, s) for d, s in clocks
+              if isinstance(s, (int, float)) and not isinstance(s, bool)
+              and abs(s) > CLOCK_TOLERANCE_S]
+    rows = [[d.get('ip'), _label(d), (d.get('properties') or {}).get('local_time', ''),
+             clock_difference(s)]
+            for d, s in sorted(clocks, key=lambda x: -abs(x[1]))]
+    if rows:
+        out.append(Finding(
+            "low", "Controller clocks more than five minutes off",
+            "A controller's clock times its schedules, trend log entries and alarms. "
+            "These differ from the clock of the computer that ran the scan by more than "
+            "five minutes. When all of them are off by the same whole number of hours, "
+            "this computer or the controllers are set to another time zone or "
+            "daylight-saving rule rather than wrong; otherwise check the site's time "
+            "synchronization (the supervisor, or a time master).",
+            ["Address", "Device", "Device clock", "Difference"], rows))
+
     # Network health: controllers that left the scanner's requests unanswered
     lossy = []
     for d in devices:
@@ -1081,6 +1158,40 @@ change settings. {_e(_footer_scope(scan))}
 </body>
 </html>
 """
+
+
+def findings_table(findings: list[Finding]) -> list[list[str]]:
+    """Every finding row as [severity, finding, item, details]: the item is
+    the row's first cell (usually an address) and the details its other
+    cells, each with its column name."""
+    out = []
+    for f in findings:
+        for row in f.rows:
+            cells = [str(c) if c is not None else '' for c in row]
+            details = "; ".join(f"{col}: {val}" for col, val in zip(f.columns[1:], cells[1:])
+                                if val)
+            out.append([f.severity, f.title, cells[0] if cells else '', details])
+    return out
+
+
+def write_findings(scan: dict[str, Any], path: str, now: Optional[datetime] = None) -> None:
+    """The findings of `scan` as CSV (one row per finding row: Severity,
+    Finding, Item, Details), or as JSON when `path` ends in .json (each
+    finding with its explanation, columns and rows)."""
+    findings = build_findings(scan, now)
+    if str(path).lower().endswith('.json'):
+        from .engine import write_json_atomic
+        write_json_atomic(path, {
+            'scan_time': scan.get('scan_time'), 'targets': scan.get('targets'),
+            'findings': [{'severity': f.severity, 'title': f.title, 'why': f.why,
+                          'columns': f.columns, 'rows': f.rows} for f in findings]})
+        return
+    from .engine import _SafeCsvWriter
+    with open(path, 'w', newline='', encoding='utf-8-sig') as fh:
+        writer = _SafeCsvWriter(fh)
+        writer.writerow(['Severity', 'Finding', 'Item', 'Details'])
+        for row in findings_table(findings):
+            writer.writerow(row)
 
 
 def write_html(scan: dict[str, Any], path: str) -> None:

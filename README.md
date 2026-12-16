@@ -19,15 +19,15 @@ Scans a network and tells you what building-automation gear lives on it. For eac
 
 Works against:
 
-- **BACnet/IP** — raw UDP `Who-Is` / `I-Am`, `ReadProperty`, and `ReadPropertyMultiple`. No BAC0 dependency, works on newer python versions. Reaches other subnets and VLANs by unicast discovery or through a BBMD. Reads BBMDs' broadcast and foreign-device tables, and each controller's trend logs, schedules and calendars as metadata.
+- **BACnet/IP** — raw UDP `Who-Is` / `I-Am`, `ReadProperty`, and `ReadPropertyMultiple`. No BAC0 dependency, works on newer python versions. Reaches other subnets and VLANs by unicast discovery or through a BBMD. Reads BBMDs' broadcast and foreign-device tables, each controller's status, clock, serial number and database revision, its trend logs, schedules and calendars as metadata, and why each faulted point is in fault.
 - **BACnet MSTP** — device enumeration behind BACnet routers via `Who-Is-Router-To-Network` and targeted `Who-Is` to remote DNETs, including routers on other subnets with no BBMD.
 - **BACnet/SC** — detects BACnet Secure Connect hubs (including ones devices name on nonstandard ports), and reports any that let a connection in without a client certificate.
 - **KNXnet/IP** — finds KNX IP interfaces and routers on UDP 3671 and flags the ones offering tunneling or routing without KNX Secure.
 - **LonWorks/IP (IP-852)** — finds IP-852 routers and nodes on UDP 1628 (i.LON and SmartServer, LOYTEC L-IP, and controllers with an IP-852 channel of their own) and reads what each says about itself: node type, the name it was given, Neuron IDs, configuration server, and whether IP-852 authentication is on.
 - **Serial gateways** — finds Moxa NPort, MGate and OnCell devices with Moxa's identify request on UDP 4800 (never its credential functions). These are often where P1, N2, MS/TP and Modbus RTU buses reach the network.
-- **Modbus TCP** — port sweep, device identification (FC 43 / MEI 14), holding/input register reads, and coil reads.
-- **HVAC services** — Niagara Fox (station name, Niagara version, OS, host ID, brand; AX stations flagged as end of life) and the Niagara platform ports, OPC UA (the server's own name and product, and whether it allows unsecured endpoints or anonymous sessions, on 4840 and KEPServerEX's 49320), Siemens S7, EtherNet/IP CIP, MQTT, WebCTRL, Metasys, plus HTTP/HTTPS banner grabs.
-- **SNMP v1/v2c** — raw UDP `sysDescr` probe, no pysnmp dependency.
+- **Modbus TCP** — port sweep, device identification (FC 43 / MEI 14, with the product and model names where a device offers them), Report Server ID, holding/input register reads, and coil reads.
+- **HVAC services** — Niagara Fox (station name, Niagara version, OS, host ID, brand; AX stations flagged as end of life) and the Niagara platform ports, OPC UA (the server's own name and product, and whether it allows unsecured endpoints or anonymous sessions, on 4840 and KEPServerEX's 49320), Siemens S7 (when the port confirms a connection), EtherNet/IP (product name, vendor ID, revision and serial number from the device's identity), MQTT, Metasys N1 and Lantronix serial-tunnel ports, plus HTTP/HTTPS banner grabs that follow a redirect on the same host to the login page and note a login prompt's realm.
+- **SNMP v1/v2c** — raw UDP, the system group in one request (description, name, location, contact, object ID, uptime), no pysnmp dependency.
 - **Siemens APOGEE P2** — detects firmware 2.x APOGEE field panels and P2
   supervisors on TCP/5033 without registering on them (see below).
 
@@ -223,6 +223,11 @@ python -m hvac_scanner
 Type the network(s) to scan, tick the protocols, press **Scan** (or
 Ctrl+Enter). Results appear as each device finishes, not at the end:
 
+- **Findings** — what the survey report lists first, one row per item, worst
+  first: default logins within reach, cleartext logins, devices not in
+  normal operation, clocks that are off, points in alarm or fault,
+  firmware with published advisories, and the rest. Double-click a row for
+  why it matters.
 - **Devices** — one row per device across protocols: address, the device's
   own name, model, vendor, type, web UI and the factory-default credentials
   for that product. Select a row for everything the scan learned about it in
@@ -262,9 +267,11 @@ unanswered, and ends with where the time went pass by pass.
 **Export** writes a **survey report** (HTML — findings, inventory and open
 services in one file you can hand to the building owner), the device list
 (CSV), a **point list** (CSV, one row per point and register — the thing you
-take away from a site survey), the full results (JSON, also Ctrl+S) or a
-classification report. **Compare** diffs this
-scan against an earlier JSON export.
+take away from a site survey), the findings (CSV), the full results (JSON,
+also Ctrl+S) or a classification report. **Compare** diffs this scan
+against an earlier JSON export, and **Open…** brings a saved JSON export
+back into the window: its tables, findings, exports and comparison, without
+scanning again.
 
 **Advanced** holds the timeout (the longest wait; a device that has
 answered quickly gets a shorter one, never under a second), the per-device rate limit (use 20-50 ms on
@@ -346,6 +353,12 @@ python -m hvac_scanner.cli 10.0.0.0/24 --html survey.html --points-csv points.cs
 # ...or build the report later from a saved scan
 python -m hvac_scanner.report scan.json -o survey.html
 
+# The findings alone, for a ticketing system (.json for JSON)
+python -m hvac_scanner.cli 10.0.0.0/24 --findings findings.csv
+
+# What changed between two saved scans, without scanning
+python -m hvac_scanner.cli --compare last-month.json today.json
+
 # Power-user: override the auto-computed broadcast
 python -m hvac_scanner.cli 10.0.0.0/24 --broadcast 255.255.255.255
 
@@ -374,24 +387,27 @@ Exit codes:
 
 ## What's new
 
-### v2.16.0 (2026-11-21)
+### v2.17.0 (not yet released)
 
-- **Points survive the time limit and Stop**: a device that hit its
-  per-device time limit, or was in flight when Stop was pressed, was filed
-  with no points although they had been read. Every point that came back is
-  now kept.
-- **A pass that didn't run is said so**: a skipped BACnet pass (a BBMD that
-  didn't answer, say) no longer makes a baseline comparison list every
-  BACnet device as gone. Those devices are "not compared", the run exits
-  `5`, and the window says what was missed instead of "Scan complete".
-- **Large point lists sort at once**: 0.2 s for 42,000 points, where each
-  sort used to freeze the window for 6 to 14 s.
-- **Faster and smaller**: a host that listens on port 502 without speaking
-  Modbus costs 6 s instead of 18 s; the JSON export is about half the size
-  (each point was in it twice); exports are in address order.
-- Smaller fixes: the Advanced panel fits a small window, a saved window
-  position off every screen isn't restored, the report's tables scroll on a
-  phone, and the scan log says when each discovery wait got its last answer.
+- **Findings in the window, and out of it**: a Findings tab, a findings CSV
+  from Export, and `--findings` (CSV or JSON) for ticketing systems.
+- **Open a saved scan** in the window, and `--compare OLD NEW` to compare two
+  saved scans without scanning.
+- **How each controller is doing**: status, clock, serial number, database
+  revision and last restart, with findings for devices not in normal
+  operation and clocks more than five minutes off; a changed database
+  revision shows in the baseline comparison. Faulted points say why
+  ("fault (no sensor)").
+- **Accurate labels**: a device's reported model now decides its type and
+  factory login (guesses from its numbering or APDU size no longer stick to
+  it), MS/TP devices no longer get their router's web page and login, and
+  port labels that were guesses (9100 "Building Ctrl" is raw printing) are
+  corrected. 1,738 BACnet vendors instead of 593.
+- **Faster**: closed ports are known at once on Windows, the four
+  one-request passes run side by side, and discovery stops waiting once
+  answers stop: the simulated site scans in 14 s instead of 36 s.
+- More from each device: Modbus product and model names, SNMP name and
+  location, the login page behind a redirect, EtherNet/IP identity.
 
 Earlier versions are in [CHANGELOG.md](CHANGELOG.md).
 
