@@ -5,6 +5,50 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+From a scan of a site of about 300 devices with 2.17.0.
+
+### Fixed
+
+- **Reads a lossy controller dropped are asked for again, and what never
+  came back is said.** A controller that dropped half its requests listed
+  one loop fewer than its three identical neighbours, and two others lost
+  their clock, serial number and database revision, with nothing but the
+  scan log to say so. objectList entries that don't read are asked for once
+  more at the end, and the status read is asked twice on a device that
+  answers batched reads. What still didn't come back is kept with the device
+  (`unread` in the JSON export), named in the scan log, listed under
+  **Controllers that drop requests** (a new **Not read** column; a device is
+  listed there for it even below 5% unanswered) and in the report's notes.
+  The baseline comparison doesn't compare object counts that lost entries.
+- **Findings tables a person can read.** A device with more than ten rows in
+  a finding is one row per status, with how many and a few names (the Points
+  and Trends tabs still list every one), and a point named with its
+  controller's path (Desigo's `B_01'Flr_02'R_RM201_VAV_1'…'VavTRCtrC`)
+  groups with the same point on identical controllers. On that site: points
+  in alarm or fault 3,095 rows to 184, overridden or out of service 432 to 6,
+  trend logs not recording 784 to 2, and alarm recipients not found 18 to 4
+  (one row per device and recipient).
+- **Clocks far off read in days and years**: a drive whose clock was never
+  set was "104844 h 43 min slow"; it is "about 12 years slow: likely never
+  set".
+- **Devices sharing an instance number were listed twice**, as "Device
+  instance numbers used more than once" (2.17) and "Duplicate BACnet device
+  instances" (2.9.1). Only the first remains.
+- **A fix named as a service pack can be passed.** CISA lists Tracer SC+
+  firmware before 5.5 SP3 for ICSA-21-266-02; a device reporting v5.70.1731
+  was still listed to compare by hand. The list (7) now says from which
+  version a device is past such a fix, and tools/advisory_watch.py works it
+  out from CISA's data (5.5 SP3: 5.51, read either way Trane writes the
+  minor). Installed copies before this one ignore it.
+
+### Changed
+
+- **APOGEE PXC panels on BACnet firmware are named by their firmware**: they
+  all report "Siemens BACnet Field Panel"; PXME firmware is shown as a PXC
+  Modular and EPXC as a PXC Compact, in the device table, the details, the
+  findings, the report and scan comparisons. The reported name is kept and
+  is still what advisories match.
+
 ## [2.17.0] — 2026-12-16
 
 From a full review of 2.16.0 (2026-12-16): what the scanner reports is

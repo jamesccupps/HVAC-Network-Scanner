@@ -188,6 +188,37 @@ def _request_counts(client: Any, ip: str) -> tuple[int, int, float]:
         return 0, 0, 0.0
 
 
+_PROPERTY_WORDS = {
+    'localDate': 'clock', 'localTime': 'clock', 'local-date': 'clock', 'local-time': 'clock',
+    'utcOffset': 'UTC offset', 'daylightSavingsStatus': 'daylight saving',
+}
+
+
+def _lost_property_words(names) -> list[str]:
+    """Device property names as words, once each: localTime -> 'clock',
+    serialNumber -> 'serial number', protocol-revision -> 'protocol revision'."""
+    out: list[str] = []
+    for name in names:
+        word = _PROPERTY_WORDS.get(name) or re.sub(
+            r'(?<=[a-z])(?=[A-Z])', ' ', name).replace('-', ' ').lower()
+        if word not in out:
+            out.append(word)
+    return out
+
+
+def unread_summary(unread: Any) -> str:
+    """'1 object, 2 points; clock, serial number' from a device's `unread`."""
+    if not isinstance(unread, dict):
+        return ''
+    parts = []
+    for key, one, many in (('objects', 'object', 'objects'), ('points', 'point', 'points')):
+        n = unread.get(key)
+        if isinstance(n, int) and n > 0:
+            parts.append(f"{n} {one if n == 1 else many}")
+    props = [str(p) for p in unread.get('properties') or []]
+    return "; ".join(x for x in (", ".join(parts), ", ".join(props)) if x)
+
+
 def _duration(seconds: float) -> str:
     if seconds < 10:
         return f"{seconds:.1f} s"
@@ -1777,6 +1808,29 @@ class ScanEngine:
                   f"stride (every ~{step:.0f}th) — no full-layout probe needed.")
         return chosen
 
+    def _object_list_with_retry(self, client, ip: str, instance: int, indices,
+                                dnet=None, dadr=None, max_apdu=None,
+                                stop_fn=None) -> list[tuple[int, tuple[str, int]]]:
+        """objectList entries for `indices` as [(index, (type, instance))] in
+        index order. Entries a lossy link lost are asked for once more at the
+        end: a controller dropping half its requests lost a loop object its
+        identical neighbours listed, and nothing but the scan log said so."""
+        indices = list(indices)
+        got = client.read_object_list_entries_indexed(
+            ip, instance, indices, dnet=dnet, dadr=dadr, stop_fn=stop_fn,
+            max_apdu=max_apdu, prefer_multiple=self.opts.use_rpm)
+        have = {i for i, _ in got}
+        missing = [i for i in indices if i not in have]
+        if missing and got and not (stop_fn and stop_fn()):
+            again = client.read_object_list_entries_indexed(
+                ip, instance, missing, dnet=dnet, dadr=dadr, stop_fn=stop_fn,
+                max_apdu=max_apdu, prefer_multiple=self.opts.use_rpm)
+            self._log(f"    Asked again for {len(missing)} objectList "
+                      f"entr{'y' if len(missing) == 1 else 'ies'} that did not "
+                      f"read; {len(again)} came back.")
+            got = sorted(got + again, key=lambda x: x[0])
+        return got
+
     def _interleave_indices(self, client, ip: str, instance: int,
                             total_count: int, cap: int,
                             dnet=None, dadr=None,
@@ -1820,11 +1874,9 @@ class ScanEngine:
         self._log(f"    Probing full object type layout "
                   f"({total_count} entries)...")
         all_indices = range(1, total_count + 1)
-        full_map = client.read_object_list_entries_indexed(
-            ip, instance, all_indices, dnet=dnet, dadr=dadr,
-            stop_fn=self._stopped,
-            max_apdu=max_apdu, prefer_multiple=self.opts.use_rpm,
-        )
+        full_map = self._object_list_with_retry(
+            client, ip, instance, all_indices, dnet=dnet, dadr=dadr,
+            max_apdu=max_apdu, stop_fn=self._stopped)
         if not full_map:
             return []
         if mapped is not None:
@@ -1970,6 +2022,9 @@ class ScanEngine:
             note += (f"; {lost} of {sent} requests went unanswered "
                      f"({round(100 * lost / max(sent, 1))}%), {_duration(waited)} "
                      f"spent waiting on them")
+        missing = unread_summary(dev.get('unread'))
+        if missing:
+            note += f". [!] Not read even when asked again: {missing}"
         if getattr(self._tls, 'cut', False):
             dev['cut_short'] = f"stopped at the per-device time limit ({_duration(limit)})"
             note += (f". [!] Stopped at the per-device time limit ({_duration(limit)}); "
@@ -1984,6 +2039,7 @@ class ScanEngine:
         dnet = dev.get('source_network')
         dadr = dev.get('source_address')
 
+        client.take_lost_reads()      # only this device's count below
         # Device-level properties (uses RPM if supported)
         try:
             props = client.read_device_info(ip, instance,
@@ -2014,6 +2070,10 @@ class ScanEngine:
             if status:
                 props.update(status)
                 self._log("    Status: " + status_summary(status))
+        lost = _lost_property_words(n for t, n in client.take_lost_reads()
+                                    if t in ('Device', '8'))
+        if lost:
+            dev['unread'] = {'properties': lost}
 
         if self.opts.scan_depth == "devices":
             # Identity only: no object list, points, trend logs or schedules.
@@ -2103,15 +2163,15 @@ class ScanEngine:
                 # The sample was chosen from the whole layout, already read:
                 # its entries are known (until 2.17 they were read again).
                 obj_list = ([mapped[i] for i in indices if i in mapped] if mapped else
-                            client.read_object_list_entries(
-                                ip, instance, indices,
-                                dnet=dnet, dadr=dadr,
-                                stop_fn=self._device_stopped,
+                            [entry for _i, entry in self._object_list_with_retry(
+                                client, ip, instance, indices, dnet=dnet, dadr=dadr,
                                 max_apdu=dev.get('max_apdu'),
-                                prefer_multiple=self.opts.use_rpm,
-                            ))
+                                stop_fn=self._device_stopped)])
                 self._log(f"    Object list has {total_count} entries; "
                           f"read {len(obj_list)}.")
+                if (obj_list and len(obj_list) < len(indices)
+                        and not self._device_stopped()):
+                    dev.setdefault('unread', {})['objects'] = len(indices) - len(obj_list)
             except Exception as e:
                 log.debug("object list entries %s failed: %s", ip, e)
                 obj_list = []
@@ -2162,9 +2222,12 @@ class ScanEngine:
         # whole time reading points was filed with none (four controllers on
         # one site, three minutes each).
         cut = self._device_stopped()
+        empty = 0
         for obj_type, obj_inst, raw in read_back:
             if cut and not raw:
                 continue
+            if not raw:
+                empty += 1
             obj_type_str = str(obj_type)
             point = {'type': obj_type_str, 'instance': int(obj_inst),
                      'name': '', 'present_value': '', 'units': '', 'description': '',
@@ -2200,6 +2263,9 @@ class ScanEngine:
                 point['present_value'] = _safe_str(states[pv - 1]) or str(pv)
                 point['state_number'] = pv
             objects.append(point)
+        if empty and empty < len(read_back):
+            # Some answered and these did not: lost, not a silent device.
+            dev.setdefault('unread', {})['points'] = empty
         self._explain_faults(client, dev, objects)
         self._add_points(len(objects))
 

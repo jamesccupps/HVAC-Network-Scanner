@@ -22,8 +22,11 @@ built-in and the downloaded list has the higher serial is used.
 A device is compared only when its reported version can be: one older than
 the fix is "affected"; one whose version is too short to tell (a DXR2 reports
 "v01.21" while the fix is 01.21.142.5-22) is "check"; an advisory with no
-fixed version covers every version it lists ("no fix"). The scanner does not
-test for the vulnerabilities themselves.
+fixed version covers every version it lists ("no fix"). A fix named as a
+service pack ("before 5.5 SP3") has no version to compare with, but a
+release past that line is past it: the entry's `past` (5.51) says from which
+reported version, so a Tracer SC+ reporting v5.70.1731 is not listed. The
+scanner does not test for the vulnerabilities themselves.
 """
 
 from __future__ import annotations
@@ -86,6 +89,7 @@ class Advisory:
     no_fix: bool = False          # every version listed is affected and no fix exists
     revision: str = ""            # the CSAF document's revision the entry was built from
     auto: bool = True             # built by tools/advisory_watch.py (False: by hand)
+    past: str = ""                # with no `fixed`: a version from which a device is past it
 
     @property
     def url(self) -> str:
@@ -150,6 +154,9 @@ def entry_from_dict(d: Any) -> Advisory:
     for flag in ("no_fix", "auto"):
         if not isinstance(d.get(flag, False), bool):
             raise AdvisoryDataError(f"{where}: {flag} is not true or false")
+    past = d.get("past", "")
+    if past and not (isinstance(past, str) and _FIXED.fullmatch(past)):
+        raise AdvisoryDataError(f"{where}: bad past version {past!r:.40}")
     return Advisory(
         id=aid, published=published,
         title=_text(d.get("title"), f"{where} title", 300, empty=False),
@@ -158,12 +165,17 @@ def entry_from_dict(d: Any) -> Advisory:
         firmware=_regex(d.get("firmware", ""), f"{where} firmware"),
         note=_text(d.get("note", ""), f"{where} note", 400),
         no_fix=d.get("no_fix", False), revision=revision or "",
-        auto=d.get("auto", True))
+        auto=d.get("auto", True), past=past or "")
 
 
 def entry_to_dict(a: Advisory) -> dict[str, Any]:
     d = asdict(a)
     d["cves"] = list(a.cves)
+    if not d["past"]:
+        # Only where it is set, as in the list's file: an empty one on every
+        # entry would make the signed copy differ from the file, and the
+        # daily job would sign a "new" list every day.
+        del d["past"]
     return d
 
 
@@ -361,6 +373,8 @@ def for_device(dev: dict[str, Any], table: Optional[Table] = None) -> list[dict[
             continue
         reported = str(props.get(adv.field) or '')
         if adv.firmware and not re.search(adv.firmware, reported):
+            continue
+        if adv.fixed is None and adv.past and compare(reported, adv.past) == "fixed":
             continue
         if adv.fixed is None:
             status = "no fix" if adv.no_fix else "check"

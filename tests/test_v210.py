@@ -557,7 +557,8 @@ def test_devices_are_named_for_what_their_model_says(vendor_id, vendor, model, f
                              'instance': instance, 'max_apdu': apdu, 'protocol': 'BACnet/IP',
                              'properties': {'model_name': model, 'vendor_name': vendor,
                                             'firmware_revision': firmware}})
-    assert fp['model'] == model
+    # Since 2.18 a PXC panel is named by its firmware (PXME: PXC Modular).
+    assert fp['model'] == ("PXC Modular" if firmware.startswith("PXME") else model)
     assert fp['device_type'] == kind
     assert words in fp['description']
     assert 'PXC series' not in fp['description'] and 'unitary' not in fp['description']
@@ -581,6 +582,9 @@ def test_devices_only_depth_reads_identity_and_nothing_else():
         def read_device_status(self, ip, instance, **kw):
             Client.asked.append('status')
             return {'systemStatus': 0}
+
+        def take_lost_reads(self):              # bookkeeping, not a read
+            return []
 
         def __getattr__(self, name):            # anything else is a failure
             def nope(*a, **kw):
@@ -660,7 +664,7 @@ def test_report_names_controllers_that_drop_requests_and_devices_cut_short():
             {'ip': '10.0.1.85', 'instance': 2, 'protocol': 'BACnet/IP',
              'requests': {'sent': 120, 'unanswered': 1}}]
     f = next(f for f in build_findings({'devices': devs}) if f.title == "Controllers that drop requests")
-    assert f.rows == [['10.0.1.84', f.rows[0][1], '14 of 120 (12%)', '2 min 11 s']]
+    assert f.rows == [['10.0.1.84', f.rows[0][1], '14 of 120 (12%)', 'nothing', '2 min 11 s']]
     page = render_html({'devices': devs, 'coverage': {'stopped': False, 'passes': {}, 'options': {}}})
     assert "1 device(s) reached the per-device time limit" in page
 

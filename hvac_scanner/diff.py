@@ -35,6 +35,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from .fingerprint import shown_model
+
 # Device fields worth reporting a change on, in report order.
 # (path, human label) where path is either a top-level key or 'properties.<k>'.
 _TRACKED_FIELDS: list[tuple[str, str]] = [
@@ -219,7 +221,7 @@ def _summarize(dev: dict[str, Any]) -> dict[str, Any]:
         'ip': dev.get('ip'),
         'protocol': dev.get('protocol'),
         'instance': dev.get('instance'),
-        'model': _get(dev, 'properties.model_name') or dev.get('identified_model'),
+        'model': shown_model(dev) or dev.get('identified_model'),
         'vendor': dev.get('vendor_name'),
         'object_count': _get(dev, 'object_count'),
     }
@@ -310,9 +312,12 @@ def diff_scans(baseline: dict[str, Any], current: dict[str, Any]) -> ScanDiff:
         for path, label in _TRACKED_FIELDS:
             if path == 'object_count' and not (
                     counts_comparable and not before.get('cut_short')
-                    and not after.get('cut_short')):
-                # Read at another depth, or cut short by the time limit:
-                # a different count says nothing about the device.
+                    and not after.get('cut_short')
+                    and not (before.get('unread') or {}).get('objects')
+                    and not (after.get('unread') or {}).get('objects')):
+                # Read at another depth, cut short by the time limit, or
+                # with objectList entries lost to drops: a different count
+                # says nothing about the device.
                 continue
             b, a = _get(before, path), _get(after, path)
             # A field absent from one side is not a change — an earlier scan

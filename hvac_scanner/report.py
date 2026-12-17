@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import __version__
+from .fingerprint import shown_model
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def _took(seconds: Any) -> str:
 def _label(dev: dict[str, Any]) -> str:
     props = dev.get('properties') or {}
     name = props.get('object_name') or ''
-    model = props.get('model_name') or dev.get('identified_model') or ''
+    model = shown_model(dev) or dev.get('identified_model') or ''
     return " · ".join(x for x in (name, model) if x) or dev.get('protocol', '')
 
 
@@ -108,15 +109,28 @@ CLOCK_TOLERANCE_S = 300
 
 
 def clock_difference(seconds: Any) -> str:
-    """'4 min fast', '1 h 2 min slow', 'matches this PC' (within a minute)."""
+    """'4 min fast', '1 h 2 min slow', '12 days fast', 'about 12 years slow',
+    'matches this PC' (within a minute). A drive whose clock was never set
+    read '104844 h 43 min slow'."""
     if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
         return ''
     s = abs(int(seconds))
     if s < 60:
         return "matches this PC"
-    h, m = divmod(s // 60, 60)
-    amount = f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min"
+    days = s / 86400
+    if days >= 365:
+        years = max(1, round(days / 365.25))
+        amount = f"about {years} year{'s' if years != 1 else ''}"
+    elif days >= 2:
+        amount = f"{int(days)} days"
+    else:
+        h, m = divmod(s // 60, 60)
+        amount = f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min"
     return f"{amount} {'fast' if seconds > 0 else 'slow'}"
+
+
+# A clock this far off was never set, or the device does not keep time.
+CLOCK_NOT_SET_S = 365 * 86400
 
 
 def trend_stopped_full(trend: dict[str, Any]) -> bool:
@@ -192,6 +206,61 @@ def _days_left(tls: dict[str, Any], now: datetime) -> Optional[int]:
 # Rows repeated this many times or more (the same point on identical
 # controllers, identical KNX gateways) are shown as one.
 _GROUP_MIN = 3
+# A device with more rows than this in one finding gets one row per status
+# instead: two supervisory controllers and a field panel made the faults table
+# 3,095 rows long on one site, and 784 disabled trend logs on two panels did
+# the same to theirs. The Points and Trends tabs still list every one.
+_PER_DEVICE_MAX = 10
+
+
+def _examples(names: list[str], shown: int = 3) -> str:
+    """'e.g. A, B, C and 725 more'."""
+    names = [n for n in names if n]
+    if not names:
+        return ''
+    more = len(names) - shown
+    return "e.g. " + ", ".join(names[:shown]) + (f" and {more} more" if more > 0 else "")
+
+
+def _name_tail(name: str) -> str:
+    """The last part of a hierarchical point name (Desigo separates the
+    parts with an apostrophe): the same loop on a hundred room controllers
+    is named B_01'Flr_02'R_RM201_VAV_1'RHvacCoo'TCtlC'VavTRCtrC on one
+    and ...'R_RM202_VAV_2'... on the next."""
+    return name.rsplit("'", 1)[-1]
+
+
+def _common_tail(names: list[str]) -> str:
+    """The trailing parts all `names` share, '…' where they differ."""
+    parts = [n.split("'") for n in names]
+    tail: list[str] = []
+    for segs in zip(*(list(reversed(p)) for p in parts)):
+        if len(set(segs)) != 1:
+            break
+        tail.insert(0, segs[0])
+    if not tail:
+        return names[0] if names else ''
+    return ("…'" if any(len(p) > len(tail) for p in parts) else "") + "'".join(tail)
+
+
+def _per_device(items: list[tuple[dict, list, str, str]], summary) -> list[list]:
+    """Rows for one finding from [(device, row, status, example name)]: a
+    device with more than _PER_DEVICE_MAX keeps one row per status, made by
+    summary(device, status, [example names]); the others keep theirs."""
+    by_dev: dict[int, tuple[dict, list]] = {}
+    for d, row, status, name in items:
+        by_dev.setdefault(id(d), (d, []))[1].append((row, status, name))
+    out: list[list] = []
+    for d, rows in by_dev.values():
+        if len(rows) <= _PER_DEVICE_MAX:
+            out.extend(row for row, _s, _n in rows)
+            continue
+        by_status: dict[str, list[str]] = {}
+        for _row, status, name in rows:
+            by_status.setdefault(status, []).append(name)
+        for status, names in sorted(by_status.items(), key=lambda kv: -len(kv[1])):
+            out.append(summary(d, status, names))
+    return out
 
 
 def _addresses(ips) -> str:
@@ -374,29 +443,41 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
     # model is one row: 51 identical room controllers each reporting an
     # unused input as faulted made a table of 1,224 rows that said one thing.
     alarm_rows, override_rows = [], []
+    alarm_one: list[tuple] = []       # one device's points, for _per_device
+    override_one: list[tuple] = []
     flagged: dict[tuple, list] = {}
     for d in primary:
-        model = ((d.get('properties') or {}).get('model_name')
+        model = (shown_model(d)
                  or d.get('identified_model') or '')
         for p in d.get('objects') or []:
             status = p.get('status') or ''
             if not status:
                 continue
-            key = (model, p.get('type'), p.get('instance'), p.get('name', ''), status)
+            key = (model, p.get('type'), p.get('instance'), _name_tail(p.get('name', '')),
+                   status)
             flagged.setdefault(key, []).append((d, p))
-    for (model, otype, inst, name, status), hits in sorted(
+    for (model, otype, inst, _tail, status), hits in sorted(
             flagged.items(), key=lambda kv: -len(kv[1])):
+        alarm = 'alarm' in status or 'fault' in status
         if len(hits) >= _GROUP_MIN and model:
             values = {f"{p.get('present_value', '')} {p.get('units', '')}".strip()
                       for _d, p in hits}
+            name = _common_tail([p.get('name', '') for _d, p in hits])
             row = [_addresses(d.get('ip') for d, _p in hits), f"{model} ({len(hits)} devices)",
                    f"{otype} {inst}", name, values.pop() if len(values) == 1 else "varies", status]
-            rows = [row]
+            (alarm_rows if alarm else override_rows).append(row)
         else:
-            rows = [[d.get('ip'), _label(d), f"{otype} {inst}", name,
-                     f"{p.get('present_value', '')} {p.get('units', '')}".strip(), status]
-                    for d, p in hits]
-        (alarm_rows if ('alarm' in status or 'fault' in status) else override_rows).extend(rows)
+            (alarm_one if alarm else override_one).extend(
+                (d, [d.get('ip'), _label(d), f"{otype} {inst}", p.get('name', ''),
+                     f"{p.get('present_value', '')} {p.get('units', '')}".strip(), status],
+                 status, p.get('name', '') or f"{otype} {inst}")
+                for d, p in hits)
+
+    def points_summary(d, status, names):
+        return [d.get('ip'), _label(d), f"{len(names)} points", _examples(names), "", status]
+
+    alarm_rows += _per_device(alarm_one, points_summary)
+    override_rows += _per_device(override_one, points_summary)
     cols = ["Address", "Device", "Object", "Name", "Value", "Status"]
     if alarm_rows:
         out.append(Finding(
@@ -404,13 +485,17 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
             "The controller itself reports these points as in alarm or faulted. The same "
             "point faulted on many identical controllers is usually a function they "
             "don't use (an input with no sensor), not a failure; a point faulted on one "
-            "controller is the one to look at.",
+            "controller is the one to look at. A controller with more than ten is one "
+            "row per status, with how many and a few names: the BACnet Points tab lists "
+            "every one.",
             cols, alarm_rows))
     if override_rows:
         out.append(Finding(
             "low", "Points overridden or out of service",
             "Overrides and out-of-service points are often left in place after "
-            "commissioning or a service call. Confirm each is intended.",
+            "commissioning or a service call. Confirm each is intended. A controller "
+            "with more than ten is one row per status, with how many and a few names: "
+            "the BACnet Points tab lists every one.",
             cols, override_rows))
 
     # APOGEE P2 has no authentication either
@@ -518,16 +603,24 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
             ["BBMD", "Registered address", "TTL (s)", "Seconds left"], rows))
 
     # Trend logs that are recording nothing
-    rows = [[d.get('ip'), _label(d), t.get('name', ''), "; ".join(t.get('logs') or []),
-             trend_state(t)]
+    idle = [(d, [d.get('ip'), _label(d), t.get('name', ''), "; ".join(t.get('logs') or []),
+                 trend_state(t)], trend_state(t), t.get('name', ''))
             for d in primary for t in d.get('trend_logs') or []
             if trend_state(t) in ('disabled', 'full, stopped')]
+
+    def trends_summary(d, state, names):
+        total = len(d.get('trend_logs') or [])
+        return [d.get('ip'), _label(d), f"{len(names)} of its {total} trend logs",
+                _examples(names), state]
+
+    rows = _per_device(idle, trends_summary)
     if rows:
         out.append(Finding(
             "low", "Trend logs not recording",
             "These trend logs are disabled, or have filled their buffer and are set "
             "to stop when full. Whatever they were set up to capture is not being "
-            "recorded.",
+            "recorded. A device with more than ten is one row per state, with how many "
+            "and a few names: the Trends, Schedules & Alarms tab lists every one.",
             ["Address", "Device", "Trend log", "Logs", "State"], rows))
 
     # Alarm routing
@@ -542,10 +635,21 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
             "not.",
             ["Address", "Device", "Class", "Name"], rows))
     found = {d.get('instance') for d in devices if str(d.get('protocol', '')).startswith('BACnet')}
-    rows = [[d.get('ip'), _label(d), str(n.get('number', '')), n.get('name', ''),
-             f"device {r['device']}"]
-            for d, n in classes for r in n.get('recipients') or []
-            if 'device' in r and r['device'] not in found]
+    # One row per device and missing recipient: four panels sending all
+    # their classes to one old workstation made 18 rows of the same thing.
+    gone: dict[tuple, tuple[dict, list]] = {}
+    for d, n in classes:
+        for r in n.get('recipients') or []:
+            if 'device' in r and r['device'] not in found:
+                entry = gone.setdefault((id(d), r['device']), (d, []))[1]
+                if n not in entry:
+                    entry.append(n)
+    rows = []
+    for (_i, recipient), (d, ns) in gone.items():
+        names = [n.get('name', '') for n in ns if n.get('name')]
+        rows.append([d.get('ip'), _label(d), ", ".join(str(n.get('number', '')) for n in ns),
+                     ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else ""),
+                     f"device {recipient}"])
     if rows:
         out.append(Finding(
             "low", "Alarm recipients this scan did not find",
@@ -569,7 +673,7 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
     for d in devices:
         if not str(d.get('protocol', '')).startswith('BACnet'):
             continue
-        model = (d.get('properties') or {}).get('model_name', '')
+        model = shown_model(d)
         found = adv_mod.for_device(d, table) if table else []
         firm = [m for m in found if m['status'] in ('affected', 'no fix')]
         if firm:
@@ -660,7 +764,7 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
               if isinstance(s, (int, float)) and not isinstance(s, bool)
               and abs(s) > CLOCK_TOLERANCE_S]
     rows = [[d.get('ip'), _label(d), (d.get('properties') or {}).get('local_time', ''),
-             clock_difference(s)]
+             clock_difference(s) + (": likely never set" if abs(s) >= CLOCK_NOT_SET_S else "")]
             for d, s in sorted(clocks, key=lambda x: -abs(x[1]))]
     if rows:
         out.append(Finding(
@@ -670,19 +774,23 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
             "five minutes. When all of them are off by the same whole number of hours, "
             "this computer or the controllers are set to another time zone or "
             "daylight-saving rule rather than wrong; otherwise check the site's time "
-            "synchronization (the supervisor, or a time master).",
+            "synchronization (the supervisor, or a time master). A clock a year or more "
+            "off was most likely never set, or the device does not keep time: some "
+            "drives, and some workstation software, report a fixed date.",
             ["Address", "Device", "Device clock", "Difference"], rows))
 
     # Network health: controllers that left the scanner's requests unanswered
+    from .engine import unread_summary
     lossy = []
     for d in devices:
         req = d.get('requests') or {}
         sent, lost = req.get('sent') or 0, req.get('unanswered') or 0
-        if lost >= 3 and lost * 20 >= sent:                       # 5% or more
-            lossy.append((lost / max(sent, 1), d, sent, lost))
+        missing = unread_summary(d.get('unread'))
+        if (lost >= 3 and lost * 20 >= sent) or missing:          # 5% or more
+            lossy.append((lost / max(sent, 1), d, sent, lost, missing))
     rows = [[d.get('ip'), _label(d), f"{lost} of {sent} ({round(100 * share)}%)",
-             _took(d.get('scan_seconds'))]
-            for share, d, sent, lost in sorted(lossy, key=lambda x: -x[0])]
+             missing or "nothing", _took(d.get('scan_seconds'))]
+            for share, d, sent, lost, missing in sorted(lossy, key=lambda x: -x[0])]
     if rows:
         out.append(Finding(
             "low", "Controllers that drop requests",
@@ -690,8 +798,10 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
             "healthy controller answers nearly every one; drops usually point to the "
             "network near it (a cable, a duplex mismatch, errors on its switch port) "
             "or to a controller too busy to keep up. The building's own supervisor "
-            "sees the same drops, and each one cost this scan a full timeout.",
-            ["Address", "Device", "Unanswered", "Scan took"], rows))
+            "sees the same drops, and each one cost this scan a full timeout. The "
+            "scanner asks again for what goes unanswered; Not read is what still did "
+            "not come back, so it is missing from this scan, not from the controller.",
+            ["Address", "Device", "Unanswered", "Not read", "Scan took"], rows))
 
     rows = [[d.get('ip'), d.get('name', ''), d.get('node_type', ''),
              "yes" if d.get('auth_supported') else "no"]
@@ -782,20 +892,6 @@ def build_findings(scan: dict[str, Any], now: Optional[datetime] = None) -> list
             "is routed to them. That is expected for a supervisor, and worth "
             "confirming for everything else.",
             ["Address", "Device instance", "Device"], rows))
-
-    # One instance number, several devices
-    from .diff import duplicate_instances
-    dups = duplicate_instances(devices)
-    if dups:
-        out.append(Finding(
-            "medium", "Duplicate BACnet device instances",
-            "More than one device answers to these instance numbers. A device "
-            "instance must be unique across the BACnet network: a front-end or "
-            "another controller addressing one of them may read from, or "
-            "command, the other.",
-            ["Device instance", "Answering at (address / MS/TP network / MAC)"],
-            [[inst, ", ".join(where)] for inst, where in
-             sorted(dups.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)]))
 
     out.sort(key=lambda f: SEVERITIES.index(f.severity))
     return out
@@ -990,6 +1086,13 @@ def render_html(scan: dict[str, Any], now: Optional[datetime] = None) -> str:
     if gaps:
         lines.append("Not scanned: " + "; ".join(f"{_e(label)} ({_e(why)})"
                                                 for label, why in gaps) + ".")
+    unread = [d.get('ip') for d in scan.get('devices') or [] if d.get('unread')]
+    if unread:
+        shown = ", ".join(_e(ip) for ip in unread[:8]) + (f" and {len(unread) - 8} more"
+                                                          if len(unread) > 8 else "")
+        lines.append(f"{len(unread)} device(s) left reads unanswered even when asked again, "
+                     f"so some of their objects, points or details are missing: {shown}. "
+                     f"See Controllers that drop requests.")
     cut = [d.get('ip') for d in scan.get('devices') or [] if d.get('cut_short')]
     if cut:
         shown = ", ".join(_e(ip) for ip in cut[:8]) + (f" and {len(cut) - 8} more"
@@ -1066,7 +1169,7 @@ def render_html(scan: dict[str, Any], now: Optional[datetime] = None) -> str:
         flags = d.get('point_flags') or {}
         inv_rows.append([
             d.get('ip'), d.get('protocol'), ident, props.get('object_name') or d.get('name', ''),
-            props.get('model_name') or d.get('identified_model') or d.get('product') or '',
+            shown_model(d) or d.get('identified_model') or d.get('product') or '',
             d.get('vendor_name') or d.get('vendor') or '',
             props.get('firmware_revision', ''), props.get('location', ''),
             len(d.get('objects') or []) or '',
