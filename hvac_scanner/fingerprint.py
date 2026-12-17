@@ -156,6 +156,23 @@ _MOXA_PRODUCT = re.compile(r"\b(nport|mgate|oncell)[ -]?([a-z]?\d{3,5}[a-z0-9-]*
 _MOXA_FAMILIES = {'nport': 'NPort', 'mgate': 'MGate', 'oncell': 'OnCell'}
 
 
+def shown_model(dev: dict[str, Any]) -> str:
+    """The model to show for a device: the one it reports, except Siemens's
+    APOGEE PXC panels on BACnet firmware, which all report "Siemens BACnet
+    Field Panel" while their firmware revision names the kind (PXME V3.5.5:
+    a PXC Modular; EPXC V3.5.2: a PXC Compact). The reported name stays in
+    properties.model_name, which advisories match on."""
+    props = dev.get('properties') or {}
+    reported = str(props.get('model_name') or '').strip()
+    if reported.lower() == 'siemens bacnet field panel':
+        fw = str(props.get('firmware_revision') or '').strip().upper()
+        if fw.startswith('PXME'):
+            return 'PXC Modular'
+        if fw.startswith('EPXC'):
+            return 'PXC Compact'
+    return reported
+
+
 def _known_model(vendor: str, model: str,
                  firmware: str) -> "Optional[tuple[str, str, str]]":
     """(device type, description, factory login) for a reported model we
@@ -235,7 +252,7 @@ def fingerprint_device(dev: dict[str, Any],
         # a Trane controller with a 1,024-byte APDU was a "Supervisory
         # Controller" with the Tracer SC password whatever it reported, and a
         # Siemens device numbered like 2000 got the Desigo PXC password.
-        info['model'] = reported_model
+        info['model'] = shown_model(dev)
         vendor = ' '.join(str(x or '') for x in (
             props.get('vendor_name'), dev.get('vendor_name'),
             BACNET_VENDORS.get(vendor_id, '') if vendor_id is not None else ''))

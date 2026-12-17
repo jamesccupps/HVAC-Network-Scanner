@@ -145,8 +145,13 @@ class BACnetClient:
         # ip -> [confirmed requests sent, of those never answered]. A device
         # that drops requests costs a timeout for each; the engine reports it.
         self._request_counts: dict[str, list[int]] = {}
-        # Per thread: whether its last confirmed request got no reply at all.
+        # Per thread: whether its last confirmed request got no reply at all,
+        # and (`lost`) the reads given up on after a second try (take_lost_reads).
         self._local = threading.local()
+        # Devices that have answered a ReadPropertyMultiple, as
+        # (ip, dnet, dadr): for those, an unanswered one is a lost datagram
+        # rather than a stack without RPM.
+        self._rpm_answered: set[tuple] = set()
         # The last _request_many's (seconds waited, last reply at, replies).
         self.last_wait: tuple = (0.0, None, 0)
         # ip -> recent reply times (seconds), for the adaptive timeout.
@@ -259,6 +264,22 @@ class BACnetClient:
         as opposed to a value, an error or a reject."""
         return getattr(self._local, 'unanswered', False)
 
+    def _note_lost(self, obj_type: int | str, name: str) -> None:
+        lost = getattr(self._local, 'lost', None)
+        if lost is None:
+            lost = self._local.lost = []
+        lost.append((str(obj_type), name))
+
+    def take_lost_reads(self) -> list[tuple[str, str]]:
+        """[(object type, property name)] this thread gave up on since the
+        last call: reads a device that was answering left unanswered twice.
+        A property the device refused is not in it. On one site a controller
+        dropping half its requests lost its clock and serial number, and
+        nothing but the scan log said so."""
+        lost = getattr(self._local, 'lost', None) or []
+        self._local.lost = []
+        return lost
+
     def _read_each(self, ip: str, obj_type: int | str, instance: int, names: list[str],
                    dnet: Optional[int] = None,
                    dadr: "str | int | bytes | None" = None) -> dict[str, Any]:
@@ -283,6 +304,8 @@ class BACnetClient:
                 val = self.read_property(ip, obj_type, instance, name, dnet=dnet, dadr=dadr)
                 if val is not None:
                     out[name] = val
+                elif self.last_request_unanswered():
+                    self._note_lost(obj_type, name)
         return out
 
     def _count_unanswered(self, ip: str) -> None:
@@ -745,6 +768,9 @@ class BACnetClient:
                                                  invoke_id=invoke_id,
                                                  dnet=dnet, dadr=dadr)
         result = self._request_response(ip, pkt, invoke_id, parser=_rpm_values)
+        if result:
+            with self._lock:
+                self._rpm_answered.add((ip, dnet, str(dadr)))
         return result or {}
 
     def _request_response(self, ip: str, pkt: bytes, expected_invoke_id: int,
@@ -1183,16 +1209,30 @@ class BACnetClient:
         """{property name: value} for STATUS_PROPERTIES the device answers.
 
         One ReadPropertyMultiple; a device that won't do that is asked only
-        for its status and clock, one property at a time.
+        for its status and clock, one property at a time. A device that has
+        answered ReadPropertyMultiple before is asked twice before that: one
+        lost datagram cost a controller on a lossy link its clock, serial
+        number, database revision and last restart.
         """
         raw: dict[int, Any] = {}
+        lost_rpm = False
         if prefer_multiple:
             raw = self.read_property_multiple(ip, 'Device', instance, self.STATUS_PROPERTIES,
                                               dnet=dnet, dadr=dadr)
+            if (not raw and self.last_request_unanswered()
+                    and (ip, dnet, str(dadr)) in self._rpm_answered):
+                raw = self.read_property_multiple(ip, 'Device', instance,
+                                                  self.STATUS_PROPERTIES, dnet=dnet, dadr=dadr)
+                lost_rpm = not raw and self.last_request_unanswered()
         if not raw:
+            each = ['systemStatus', 'localDate', 'localTime']
             raw = {PROP_IDS[n]: v for n, v in self._read_each(
-                ip, 'Device', instance, ['systemStatus', 'localDate', 'localTime'],
-                dnet=dnet, dadr=dadr).items()}
+                ip, 'Device', instance, each, dnet=dnet, dadr=dadr).items()}
+            if lost_rpm:
+                # Asked twice in the batched read and not asked again.
+                for n in self.STATUS_PROPERTIES:
+                    if n not in each:
+                        self._note_lost('Device', n)
         names = {PROP_IDS[n]: n for n in self.STATUS_PROPERTIES}
         return {names[k]: v for k, v in raw.items() if k in names and v is not None}
 

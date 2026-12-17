@@ -252,6 +252,21 @@ def parse_range(text: str) -> dict[str, Any]:
     return {"kind": kind, "bound": below or "", "version": None, "suffix": ""}
 
 
+_SERVICE_PACK = re.compile(r"[vV]?\s*(\d+)\.(\d+)(?:\.\d+)*[\s_-]*SP\s*\d+", re.I)
+
+
+def past_service_pack(bound: str) -> str:
+    """For a bound named as a service pack ("v5.5_SP3", "4.4 SP7"): the
+    version from which a reported one is past that release line, read
+    either way a vendor writes the minor (Trane's v5.70.1731 is 5.7, so 5.5
+    may be 5.50): 5.51. '' when the bound is not one."""
+    m = _SERVICE_PACK.fullmatch(bound.strip())
+    if not m:
+        return ""
+    major, minor = m.group(1), m.group(2)
+    return f"{int(major)}.{int(minor) * 10 + 1 if len(minor) == 1 else int(minor) + 1}"
+
+
 def _vt(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in v.split("."))
 
@@ -348,7 +363,7 @@ def _product_entry(doc: dict, p: Product, fam: Family) -> Optional[dict[str, Any
     cvss = max(_score(v, p.pid) for v in vulns)
     rng = parse_range(p.version) if p.version else {"kind": "all", "bound": "", "version": None,
                                                     "suffix": ""}
-    fixed, no_fix, note = None, False, ""
+    fixed, no_fix, note, past = None, False, "", ""
     if fam.check_only:
         note = f"{_norm_title(p.name)}: {_range_text(rng)}"
         named, none = _remediations(doc, p.pid)
@@ -369,6 +384,7 @@ def _product_entry(doc: dict, p: Product, fam: Family) -> Optional[dict[str, Any
             note = f"fixed in {fixed}{rng['suffix']}"
     elif rng["kind"] == "below":
         note = f"affected before {rng['bound']}: compare the reported version by hand"
+        past = past_service_pack(rng["bound"])
     elif rng["kind"] == "all":
         named, none = _remediations(doc, p.pid)
         fix = _fix_text(doc, p.pid)
@@ -383,12 +399,17 @@ def _product_entry(doc: dict, p: Product, fam: Family) -> Optional[dict[str, Any
         note = f"affected: {rng['bound']}: compare the reported version by hand"
     track = doc["document"]["tracking"]
     rev = str(track.get("version", ""))
-    return {"id": track["id"], "published": str(track.get("initial_release_date", ""))[:10],
-            "title": _norm_title(doc["document"].get("title", "")), "vendor": fam.vendor,
-            "model": fam.model, "field": fam.field, "fixed": fixed, "cves": cves,
-            "cvss": cvss, "firmware": fam.firmware, "note": note, "no_fix": no_fix,
-            "revision": rev if re.fullmatch(r"\d{1,4}(?:\.\d{1,4}){0,3}", rev) else "",
-            "auto": True}
+    entry = {"id": track["id"], "published": str(track.get("initial_release_date", ""))[:10],
+             "title": _norm_title(doc["document"].get("title", "")), "vendor": fam.vendor,
+             "model": fam.model, "field": fam.field, "fixed": fixed, "cves": cves,
+             "cvss": cvss, "firmware": fam.firmware, "note": note, "no_fix": no_fix,
+             "revision": rev if re.fullmatch(r"\d{1,4}(?:\.\d{1,4}){0,3}", rev) else "",
+             "auto": True}
+    if past:
+        # Only where there is one: installed copies before 2.18 skip the
+        # field, and an empty one on every entry would change them all.
+        entry["past"] = past
+    return entry
 
 
 def _range_text(rng: dict) -> str:

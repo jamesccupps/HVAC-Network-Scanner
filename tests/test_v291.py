@@ -142,6 +142,9 @@ class _ClaimsTooMuch:
     def read_device_info(self, *_a, **_kw):
         return {'vendor_name': 'Nobody', 'model_name': 'Liar'}
 
+    def take_lost_reads(self):
+        return []
+
     def read_object_list_count(self, *_a, **_kw):
         return 4_294_967_295
 
@@ -637,7 +640,7 @@ def test_duplicate_instances_are_a_report_finding():
     devs = [{'protocol': 'BACnet/IP', 'ip': '10.0.0.10', 'instance': 7},
             {'protocol': 'BACnet/IP', 'ip': '10.0.0.11', 'instance': 7}]
     titles = [f.title for f in build_findings({'devices': devs})]
-    assert "Duplicate BACnet device instances" in titles
+    assert "Device instance numbers used more than once" in titles     # one finding since 2.18
 
 
 # ---------------------------------------------------------------------------

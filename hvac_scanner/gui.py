@@ -39,6 +39,7 @@ from . import __version__, limits
 from . import settings as settings_mod
 from .device_profiles import SCAN_DEPTHS
 from .engine import ScanEngine, ScanOptions, ScanResult
+from .fingerprint import shown_model
 from .report import (build_findings, clock_difference, findings_table, recipient_summary,
                      trend_interval, trend_records, trend_state, week_summary)
 from .text import clean_text, spreadsheet_cell
@@ -2042,7 +2043,7 @@ class HVACNetworkScannerGUI:
             address = f":{dev.get('port', '?')}"
             vendor = dev.get('vendor', '') or fp.get('vendor', '')
 
-        model = props.get('model_name', '') or fp.get('model', '')
+        model = shown_model(dev) or fp.get('model', '')
         description = props.get('description', '') or fp.get('description', '')
         # The name the site gave it: a BACnet object name, or the name a KNX
         # or LonWorks/IP device reports (left blank until 2.17).
@@ -2112,7 +2113,7 @@ class HVACNetworkScannerGUI:
                         'routed who-is': "Who-Is routed through a remote router",
                         'mac-probe': "MS/TP address probe"}.get(dev.get('discovered_via')))
         out.append(('h', "Identification", ''))
-        kv("Model", props.get('model_name') or fp.get('model'))
+        kv("Model", shown_model(dev) or fp.get('model'))
         kv("Type", fp.get('device_type'))
         kv("Vendor", dev.get('vendor_name') or dev.get('vendor'))
         kv("Vendor ID", dev.get('vendor_id'))
